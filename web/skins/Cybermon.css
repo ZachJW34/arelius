@@ -1,0 +1,48 @@
+.app[data-skin='Cybermon'] {
+  --bg: #070f18;
+  --chrome: #091522;
+  --surface: #0b1b29;
+  --raised: #112b3e;
+  --line: #204357;
+  --text: #e0f9ff;
+  --accent: #47efff;
+  --art-bg: #032438;
+  --secondary: #99d5e3;
+  --muted: #76a7bd;
+  --ink: #072133;
+  --ram: #53e797;
+  --vram: #ffab44;
+  --radius: 2px;
+  --button: 2px;
+  font-family: var(--mono);
+  letter-spacing: -0.03em;
+  background-image:
+    linear-gradient(#1d7cca12 1px, transparent 1px), linear-gradient(90deg, #1d7cca12 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+[data-skin='Cybermon'] :is(h1, h2, .label, nav, .logo) {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  text-shadow: 0 0 15px #47efff5c;
+}
+[data-skin='Cybermon'] .panel {
+  background-image:
+    linear-gradient(90deg, var(--accent) 8px, transparent 8px),
+    linear-gradient(90deg, transparent calc(100% - 8px), var(--accent) 0),
+    repeating-linear-gradient(transparent 0 3px, #0002 4px);
+  background-position:
+    left top,
+    right bottom,
+    center;
+  background-size:
+    100% 2px,
+    100% 2px,
+    auto;
+  background-repeat: no-repeat;
+}
+[data-skin='Cybermon'] .spark {
+  filter: drop-shadow(0 0 6px currentColor);
+}
+[data-skin='Cybermon'] .machine {
+  filter: drop-shadow(0 0 5px #47efff66);
+}
