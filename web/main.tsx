@@ -597,11 +597,20 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
                     {device.health.detail && ` · ${device.health.detail}`}
                   </p>
                 )}
+                {caps?.input_unavailable && (
+                  <p className="diagnostic" role="status">
+                    Remote input unavailable. {caps.input_unavailable}
+                  </p>
+                )}
                 <div className="row controls">
                   {host ? (
                     <>
                       {caps?.input && (
-                        <button className="primary" onClick={() => open('remote')}>
+                        <button
+                          className="primary"
+                          disabled={!!caps.input_unavailable}
+                          onClick={() => open('remote')}
+                        >
                           <MousePointer2 size={17} />
                           Remote input
                         </button>
@@ -693,7 +702,7 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
       {modal === 'settings' && (
         <Dialog title="Settings" close={close}>
           <p>
-            Arelius v{devices[0]?.host?.version || '0.2.0'} · {demo ? 'Simulated devices' : location.host}
+            Arelius v{devices[0]?.host?.version || '0.3.0'} · {demo ? 'Simulated devices' : location.host}
           </p>
           <button className="wide" onClick={connection}>
             <Radio size={16} />
@@ -721,6 +730,8 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
         <Dialog title={`Remote input · ${device.name}`} close={close}>
           {error || !host ? (
             <p className="error">Device unavailable.</p>
+          ) : caps?.input_unavailable ? (
+            <p role="status">Remote input unavailable. {caps.input_unavailable}</p>
           ) : caps?.input ? (
             <Remote
               demo={demo}

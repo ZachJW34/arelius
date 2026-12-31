@@ -9,6 +9,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 pub struct InputDevice;
 
 impl InputDevice {
+    pub fn problem(&self) -> Option<&'static str> {
+        super::desktop::problem()
+    }
+
     pub fn open(backend: Backend) -> Result<Self> {
         ensure!(matches!(backend, Backend::SendInput), "expected sendinput");
         Ok(Self)
@@ -17,6 +21,9 @@ impl InputDevice {
     pub async fn send(&self, event: Input) -> Result<String> {
         tokio::task::spawn_blocking(move || {
             let events = encode(event);
+            if let Some(reason) = super::desktop::problem() {
+                anyhow::bail!(reason);
+            }
             // SAFETY: the slice holds initialized Win32 INPUT records for the entire call.
             let sent = unsafe {
                 SendInput(events.len() as u32, events.as_ptr(), size_of::<INPUT>() as i32)

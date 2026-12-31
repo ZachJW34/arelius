@@ -103,6 +103,46 @@ async fn authenticated_api_enforces_action_and_environment() -> Result<()> {
 }
 
 #[tokio::test]
+#[cfg(target_os = "linux")]
+async fn agent_stays_online_without_a_desktop() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir()?;
+    std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700))?;
+    let mut app = node(tmp.path(), "service")?;
+    let service = Arc::get_mut(&mut app).unwrap();
+    service.cfg.input = Some(Backend::Uinput);
+    let listener = crate::platform::Listener::at(&tmp.path().join("test.sock"))?;
+    service.input = Some(InputDevice::listen(Backend::Uinput, listener));
+    let origin = serve_test(router(app.clone(), "dist".into())).await?;
+    let url = format!("{origin}/api/agent");
+    let host = app
+        .client
+        .get(&url)
+        .bearer_auth(&app.cfg.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Host>()
+        .await?;
+    assert!(matches!(host.capabilities.input, Some(Backend::Uinput)));
+    let reason = host.capabilities.input_unavailable.unwrap();
+    assert!(reason.contains("disconnected"));
+    let post = || app.client.post(&url).bearer_auth(&app.cfg.token);
+    let input = post()
+        .json(&json!({"type":"input","event":{"kind":"click","right":false}}))
+        .send()
+        .await?;
+    assert_eq!(input.status(), 422);
+    assert_eq!(input.text().await?, reason);
+    let action = post()
+        .json(&json!({"type":"run","id":app.cfg.actions[0].id}))
+        .send()
+        .await?;
+    assert_eq!(action.error_for_status()?.text().await?, "fixed output");
+    Ok(())
+}
+
+#[tokio::test]
 async fn registration_pins_identity_and_forwards_to_a_foreign_backend() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let controller = node(tmp.path(), "test")?;

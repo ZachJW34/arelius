@@ -15,6 +15,21 @@ pub enum InputDevice {
 }
 
 impl InputDevice {
+    pub fn problem(&self) -> Option<&'static str> {
+        match self {
+            Self::Xdotool if !std::path::Path::new("/usr/bin/xdotool").is_file() => {
+                Some("Install xdotool.")
+            }
+            Self::Xdotool if std::env::var_os("DISPLAY").is_none() => {
+                Some("X11 display unavailable.")
+            }
+            Self::Ydotool if !std::path::Path::new("/usr/bin/ydotool").is_file() => {
+                Some("Install ydotool.")
+            }
+            _ => None,
+        }
+    }
+
     pub fn open(backend: Backend) -> Result<Self> {
         Ok(match backend {
             Backend::Uinput => Self::Native(NativeInput::open()?),

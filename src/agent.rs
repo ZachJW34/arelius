@@ -1,6 +1,7 @@
 use crate::{
     config::{Config, Power, mac_bytes},
-    platform::{self, InputDevice},
+    desktop::InputDevice,
+    platform,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,7 @@ pub async fn run(cfg: &Config, input: Option<&InputDevice>, req: Request) -> Res
             platform::boot(&target.entry)?
         }
         Request::Input { event } => {
+            ensure!(cfg.input.is_some(), "remote input is disabled");
             let input = input.context("remote input is disabled")?;
             event.validate()?;
             return input.send(event).await;

@@ -14,6 +14,7 @@ export type Metrics = {
 }
 export type Capabilities = {
   input: string | null
+  input_unavailable?: string
   power: Power[]
   actions: Action[]
   boots: string[]
@@ -105,7 +106,7 @@ export async function loadDevices(token: string): Promise<Device[]> {
   if (!response.headers.get('Content-Type')?.includes('application/json'))
     throw Error('Agent API unavailable. Start the Rust service first.')
   const rows: (Device & Health)[] = await response.json()
-  if (rows[0]?.host?.api_version !== 2) throw Error('This dashboard requires an Arelius v0.2 agent.')
+  if (rows[0]?.host?.api_version !== 2) throw Error('This dashboard requires Arelius API version 2.')
   return rows.map((d) => {
     const last = d.environments?.filter((e) => e.last_seen).sort((a, b) => b.last_seen! - a.last_seen!)[0]
     const { status, detail, last_seen, latency_ms } = d

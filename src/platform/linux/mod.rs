@@ -1,6 +1,8 @@
 mod input;
+mod service;
 mod uinput;
 pub use input::InputDevice;
+pub use service::*;
 
 use crate::config::{Backend, Config, Power};
 use anyhow::{Result, ensure};

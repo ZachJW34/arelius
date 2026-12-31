@@ -1,5 +1,6 @@
 mod agent;
 mod config;
+mod desktop;
 mod metrics;
 mod peer;
 mod platform;
@@ -34,6 +35,25 @@ enum Command {
         #[arg(long, default_value = "dist")]
         web: PathBuf,
     },
+    /// Register and start the boot service and desktop helper
+    Install {
+        #[arg(long, default_value = "dist")]
+        web: PathBuf,
+    },
+    /// Stop and remove startup registrations, preserving data
+    Uninstall,
+    /// Inspect the installed service and desktop helper
+    ServiceStatus,
+    /// Run under the operating system's service manager
+    Service {
+        #[arg(long, default_value = "dist")]
+        web: PathBuf,
+        #[cfg(windows)]
+        #[arg(long)]
+        desktop_user: String,
+    },
+    /// Run the local input helper in the graphical session
+    Desktop,
     /// List devices, metrics and available commands as JSON
     Status,
     /// Refresh connection diagnostics for a registered device
@@ -58,19 +78,45 @@ enum Command {
     },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let cli = Cli::parse();
-    if matches!(cli.command, Command::Init) {
-        return config::init(&cli.config);
+    match cli.command {
+        Command::Init => config::init(&cli.config),
+        Command::Install { web } => {
+            Config::load(&cli.config)?;
+            platform::install(std::path::absolute(cli.config)?, std::path::absolute(web)?)
+        }
+        Command::Uninstall => platform::uninstall(),
+        Command::ServiceStatus => platform::service_status(),
+        #[cfg(windows)]
+        Command::Service { .. } => platform::service(),
+        _ => run(cli),
+    }
+}
+
+#[tokio::main]
+async fn run(cli: Cli) -> Result<()> {
+    match cli.command {
+        Command::Desktop => return desktop::run().await,
+        Command::Serve { web } => {
+            return server::serve(
+                Config::load(&cli.config)?,
+                web,
+                &cli.config,
+                None,
+                || Ok(()),
+            )
+            .await;
+        }
+        #[cfg(target_os = "linux")]
+        Command::Service { web } => return platform::service(cli.config, web).await,
+        _ => (),
     }
     let config = Config::load(&cli.config)?;
     let base = format!("http://{}/api/devices", config.bind);
     let client = server::client()?;
     use agent::Request;
     let (device, command) = match cli.command {
-        Command::Init => unreachable!(),
-        Command::Serve { web } => return server::serve(config, web, &cli.config, client).await,
         Command::Check { device } => {
             config::validate_id(&device)?;
             let url = format!("http://{}/api/registry/{device}/check", config.bind);

@@ -19,7 +19,11 @@ Open [127.0.0.1:7810](http://127.0.0.1:7810). Try the **Demo mode** controls wit
 
 `init` generates a config with two read-only actions and a random token. Linux uses mode `0600`. On Windows the file inherits its folder's permissions, so use a private folder under your user profile. Remote input, power operations and boot targets start disabled. `--config PATH` or `ARELIUS_CONFIG` selects another config. `serve --web PATH` selects a built UI directory (default `dist`). An agent without a UI directory still serves its API.
 
-### Upgrading to v0.2
+### Upgrading to v0.3
+
+Rebuild the binary and web assets. v0.3 keeps API version 2, the v0.2 configuration and the existing registry. `serve` still works in the foreground. Startup registration is optional. Upgrade the controller too if you want the dashboard to explain when a peer's desktop is unavailable.
+
+### Upgrading from before v0.2
 
 Upgrade every agent and rebuild the web assets. Version 0.2 uses API version 2. Existing local settings still work. If you used `[[devices]]`, privately back up the file, remove those tables, then register each agent through **Add device**. There is no automatic TOML import. Give each OS installation a separate token. Refresh any open browser tabs.
 
@@ -32,6 +36,48 @@ Stop the agent before backing up or restoring all three files together. Keep the
 Keep the loopback bind. For example, with Tailscale on both machines, run `tailscale serve --https=7810 http://127.0.0.1:7810` on the agent and open the private HTTPS URL it prints on the phone. Press Ctrl+C to stop sharing. Restrict access using your tailnet policy. Use the same approach on peers.
 
 **Treat a token like access to the computer.** Every holder can use all enabled capabilities, manage registrations, and control registered peers through the controller. The agent serves plain HTTP; use loopback or an authenticated, encrypted tunnel. Keep tokens out of Git, URLs, logs and public services. To rotate a token, replace it with a fresh random secret, restart that agent, and use **Edit connection** on its controllers. Run as an unprivileged user.
+
+## Start at boot
+
+`arelius install` registers the current executable, config and UI by absolute path. Build with `cargo build --release --locked` and `pnpm build` first. Put the files in their permanent locations, stop any previous instance and disable any old logon task for `serve`. One installation per machine is supported. `uninstall` removes startup registrations and keeps the config, database, key, executable and web files.
+
+The **service** starts before login. It owns the API, credentials, registry, metrics, configured actions and wake packets. Actions run as the service account, so check file permissions and use commands that can run without a GUI. The **desktop** process starts at graphical login. It only handles input, reads no configuration and opens no network port. Both use the same binary. The OS restarts failed processes and the helper reconnects after agent restarts.
+
+### Windows
+
+1. Put `arelius.exe` and `dist` together under `C:\Program Files\Arelius` with the default read/execute permissions. Keep writable data separate.
+2. Use a private folder such as `$env:LOCALAPPDATA\Arelius` for **only** `arelius.toml`, `arelius.sqlite3` and `arelius.sqlite3.key`. For an existing installation, back up and transfer all three together while stopped, inheriting the private folder's permissions. For a new one, create the folder and run `arelius.exe --config PATH init` once. Enable `input = "sendinput"` at the top level if wanted.
+3. Open PowerShell **as administrator under the same account that uses the desktop**. The installer selects this account's SID. Elevating with another person's credentials selects their desktop.
+
+```powershell
+Set-Location "$env:ProgramFiles\Arelius"
+$config = "$env:LOCALAPPDATA\Arelius\arelius.toml"
+.\arelius.exe --config $config install --web .\dist
+.\arelius.exe service-status
+.\arelius.exe --config $config status
+```
+
+`Arelius` runs as the virtual account `NT SERVICE\Arelius` in Session 0. Installation grants that account Modify access to the dedicated data directory and its inheriting files. The **Arelius Desktop** logon task runs with limited privileges. It checks the named pipe server's PID against the Service Control Manager; the local-only pipe permits the selected user. The agent and helper check the active physical console session dynamically. RDP, other users, locked desktops and secure desktops are excluded. Windows may still block input into elevated applications.
+
+After changing the TOML, use `Restart-Service Arelius`. If input stays unavailable, check `service-status` for a running service in Session 0 and a second process in the session of `explorer.exe`. Sign in locally, unlock, or run `Start-ScheduledTask -TaskName 'Arelius Desktop'`. Check service startup failures in Event Viewer → Windows Logs → System, available port, file permissions and config. To remove, run `.\arelius.exe uninstall` as administrator. This also revokes the service account's directory grant.
+
+### Linux with systemd
+
+From your graphical account, use `sudo` only for registration and removal. These paths must be available before login:
+
+```sh
+sudo ./target/release/arelius --config "$PWD/arelius.toml" install --web "$PWD/dist"
+./target/release/arelius service-status
+./target/release/arelius status
+```
+
+`arelius.service` runs as the invoking user's numeric UID. `arelius-desktop.service` is a systemd user unit restricted to that UID and tied to `graphical-session.target`. The socket lives under `/run/arelius` (0700); both sides check peer credentials. The helper checks logind for an active, unlocked local Wayland or X11 session on `seat0`. A desktop that doesn't activate the target or report lock state correctly can affect availability. **Linux lock detection is advisory**: `uinput` itself can reach the lock screen. Use a trusted single-user machine. Service sessions can have different polkit permissions from a terminal.
+
+Use `sudo systemctl restart arelius` after config edits. Check `journalctl -u arelius` and `journalctl --user -u arelius-desktop`. To remove, run `sudo ./target/release/arelius uninstall`.
+
+### Verify without sending input
+
+With input configured, open the dashboard from another device. Lock the machine and wait for a health refresh. **Remote input** should become unavailable while the agent stays online. Unlock and check it becomes available again. `status` exposes the configured backend in `capabilities.input` and adds `input_unavailable` when the helper is disconnected, locked or cannot open the backend. An omitted input setting disables the feature entirely.
 
 ## Configure a device
 
@@ -62,9 +108,9 @@ input = "uinput"                 # omit to disable
 
 **Anyone with the token can send input to the active desktop.** Use this only on a trusted, single-user machine. Omit `input` and restart to disable it.
 
-**Windows:** Uncomment `input = "sendinput"` in `arelius.toml` and restart Arelius in a normal terminal on the logged-in desktop. Win32 `SendInput` provides relative mouse movement, both clicks, vertical scrolling, named keys, media controls and Unicode text. Windows pointer speed and acceleration affect movement. Elevated apps, UAC prompts and locked desktops can block input. Games and apps using raw input may ignore synthetic events. Run as a standard user in the interactive session; a Windows service runs in a separate session.
+**Windows:** Uncomment `input = "sendinput"` in `arelius.toml` and restart the [installed service](#windows) or run `serve` in a normal terminal on the logged-in desktop. Win32 `SendInput` provides relative mouse movement, both clicks, vertical scrolling, named keys, media controls and Unicode text. Windows pointer speed and acceleration affect movement. Games and apps using raw input may ignore synthetic events. The Session 0 service delegates input to the interactive helper.
 
-**Linux (Wayland or X11):** Set `input = "uinput"` if your desktop user can read and write `/dev/uinput`. Restart the agent to create a virtual mouse and keyboard for the lifetime of the server. No helper daemon is needed. These devices can also send input at the lock screen. Typing uses printable ASCII and US keyboard positions; the active layout, Caps Lock and held modifiers affect the result.
+**Linux (Wayland or X11):** Set `input = "uinput"` if your desktop user can read and write `/dev/uinput`. Restart the agent. In service mode the desktop helper creates the virtual devices. Foreground `serve` creates them directly and can send input at the lock screen. Typing uses printable ASCII and US keyboard positions; the active layout, Caps Lock and held modifiers affect the result.
 
 To test, focus a blank document in a text editor on the target. Open **Remote input** from a second device. Drag to move, tap to click and drag along the right edge to scroll. Send `Hello!` and try the arrow keys and Backspace. On Windows, try `café 🐈` as well. Text goes to the focused application.
 

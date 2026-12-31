@@ -17,3 +17,33 @@ jobs:
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
+      - name: Check Windows service lifecycle (input disabled)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo +stable build --locked
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          $exe = (Resolve-Path target/debug/arelius.exe).Path
+          $data = New-Item -Type Directory -Path "$env:RUNNER_TEMP\Arelius data"
+          $config = Join-Path $data.FullName 'arelius.toml'
+          & $exe --config $config init
+          if ($LASTEXITCODE) { throw 'Init failed' }
+          try {
+            & $exe --config $config install
+            if ($LASTEXITCODE) { throw 'Install failed' }
+            & $exe service-status
+            if ($LASTEXITCODE) { throw 'Diagnostics failed' }
+            $before = & $exe --config $config status | ConvertFrom-Json
+            if (!$before.host.agent_id) { throw 'Missing agent identity' }
+            Restart-Service Arelius
+            $after = & $exe --config $config status | ConvertFrom-Json
+            if ($before.host.agent_id -ne $after.host.agent_id) { throw 'Identity changed' }
+          } finally {
+            if (Get-Service Arelius -ErrorAction SilentlyContinue) {
+              & $exe uninstall
+              if ($LASTEXITCODE) { throw 'Uninstall failed' }
+            }
+          }
+          foreach ($file in @($config, "$data\arelius.sqlite3", "$data\arelius.sqlite3.key")) {
+            if (!(Test-Path -LiteralPath $file)) { throw "Missing $file" }
+          }

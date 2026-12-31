@@ -43,7 +43,7 @@ function Capabilities({ host }: { host: Host }) {
   const labels = [
     c.metrics && 'Metrics',
     c.gpu && 'GPU',
-    c.input && `Input · ${c.input}`,
+    c.input && `Input · ${c.input}${c.input_unavailable ? ' · unavailable' : ''}`,
     c.actions.length > 0 && `${c.actions.length} actions`,
     ...c.power.map((p) => `Power · ${p}`),
     ...c.boots.map((b) => `Boot ${b}`),

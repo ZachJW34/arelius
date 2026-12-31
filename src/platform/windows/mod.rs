@@ -1,5 +1,9 @@
+mod desktop;
 mod input;
+mod service;
+pub use desktop::*;
 pub use input::InputDevice;
+pub use service::*;
 
 use crate::config::{Backend, Config, Power};
 use anyhow::{Result, bail, ensure};

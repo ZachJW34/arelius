@@ -1,9 +1,9 @@
 use crate::{
     agent::{self, Request},
     config::{Config, Kind},
+    desktop::InputDevice,
     metrics::{self, Metrics},
     peer::{self, Connection, Host, Sample},
-    platform::InputDevice,
     registry::{Device, Probe, Registry, Settings},
 };
 use anyhow::Result;
@@ -50,11 +50,13 @@ struct Controller {
 
 impl Controller {
     fn host(&self) -> Host {
-        Host::local(
+        let mut host = Host::local(
             &self.cfg,
             self.registry.agent_id,
             self.metrics.borrow().clone(),
-        )
+        );
+        host.capabilities.input_unavailable = self.input.as_ref().and_then(InputDevice::problem);
+        host
     }
 
     async fn probe(&self, probe: Probe) -> Result<Option<Duration>> {
@@ -399,15 +401,19 @@ pub async fn serve(
     cfg: Config,
     web: PathBuf,
     path: &std::path::Path,
-    client: Client,
+    service_user: Option<crate::platform::ServiceUser>,
+    ready: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
     let app = Arc::new(Controller {
         registry: Registry::open(path)?,
-        input: cfg.input.map(InputDevice::open).transpose()?,
+        input: cfg
+            .input
+            .map(|b| InputDevice::open(b, service_user))
+            .transpose()?,
         cfg,
         metrics: metrics::sample(),
-        client,
+        client: client()?,
         slots: Semaphore::new(4),
         tests: Semaphore::new(4),
         refresh: Notify::new(),
@@ -423,7 +429,9 @@ pub async fn serve(
     if !web.join("index.html").exists() {
         eprintln!("API only: run `pnpm build` to enable the controller.");
     }
-    axum::serve(listener, router(app, web)).await?;
+    let router = router(app, web);
+    ready()?;
+    axum::serve(listener, router).await?;
     Ok(())
 }
 

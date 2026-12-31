@@ -30,6 +30,8 @@ pub struct Host {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Capabilities {
     pub input: Option<Backend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_unavailable: Option<String>,
     pub power: Vec<Power>,
     pub actions: Vec<ActionInfo>,
     pub boots: Vec<String>,
@@ -56,6 +58,7 @@ impl Host {
             environment: cfg.environment.clone(),
             capabilities: Capabilities {
                 input: cfg.input,
+                input_unavailable: None,
                 power: cfg.power.clone(),
                 actions: cfg
                     .actions
