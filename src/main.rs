@@ -1,7 +1,9 @@
 mod agent;
 mod config;
 mod metrics;
+mod peer;
 mod platform;
+mod registry;
 mod server;
 
 use anyhow::{Result, bail};
@@ -34,6 +36,8 @@ enum Command {
     },
     /// List devices, metrics and available commands as JSON
     Status,
+    /// Refresh connection diagnostics for a registered device
+    Check { device: String },
     /// Execute a configured action
     Run { device: String, action: String },
     /// Wake a configured peer
@@ -66,7 +70,19 @@ async fn main() -> Result<()> {
     use agent::Request;
     let (device, command) = match cli.command {
         Command::Init => unreachable!(),
-        Command::Serve { web } => return server::serve(config, web, client).await,
+        Command::Serve { web } => return server::serve(config, web, &cli.config, client).await,
+        Command::Check { device } => {
+            config::validate_id(&device)?;
+            let url = format!("http://{}/api/registry/{device}/check", config.bind);
+            let res = client.post(url).bearer_auth(&config.token).send().await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &res.error_for_status()?.json::<serde_json::Value>().await?
+                )?
+            );
+            return Ok(());
+        }
         Command::Status => {
             let res = client.get(base).bearer_auth(&config.token).send().await?;
             println!(

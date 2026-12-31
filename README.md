@@ -1,6 +1,6 @@
 # Arelius
 
-A Windows and Linux device controller with a Rust agent, CLI, and skinnable web interface. Run it on one computer or use an always-on machine to monitor several agents and send Wake-on-LAN packets from your LAN.
+A Windows and Linux device controller with a Rust agent, CLI, and skinnable web interface. Each installation can operate independently, manage other agents and optionally relay Wake-on-LAN packets. Every node has its own SQLite registry. If one controller goes offline, you can still open another node's dashboard directly and use its registered connections.
 
 ![Basic skin with simulated devices](docs/basic.png)
 
@@ -19,11 +19,19 @@ Open [127.0.0.1:7810](http://127.0.0.1:7810). Try the **Demo mode** controls wit
 
 `init` generates a config with two read-only actions and a random token. Linux uses mode `0600`. On Windows the file inherits its folder's permissions, so use a private folder under your user profile. Remote input, power operations and boot targets start disabled. `--config PATH` or `ARELIUS_CONFIG` selects another config. `serve --web PATH` selects a built UI directory (default `dist`). An agent without a UI directory still serves its API.
 
+### Upgrading to v0.2
+
+Upgrade every agent and rebuild the web assets. Version 0.2 uses API version 2. Existing local settings still work. If you used `[[devices]]`, privately back up the file, remove those tables, then register each agent through **Add device**. There is no automatic TOML import. Give each OS installation a separate token. Refresh any open browser tabs.
+
+On first `serve`, the binary creates `arelius.sqlite3` and `arelius.sqlite3.key` alongside `arelius.toml` (or the corresponding basename for a custom path). SQLite is bundled. The database holds the installation UUID, registered devices, environment addresses, encrypted peer tokens and last-seen timestamps. Peer tokens are encrypted with XChaCha20-Poly1305. The key is a separate random file, so anyone able to read **both files** can recover those tokens. Keep the directory private. On Linux the database and key must be owner-only.
+
+Stop the agent before backing up or restoring all three files together. Keep them outside the web assets directory. Use a fresh registry for every installation: copying a database copies the installation's identity. Registry changes take effect immediately and are local to that controller. There is no synchronization or automatic failover.
+
 ### From a phone
 
 Keep the loopback bind. For example, with Tailscale on both machines, run `tailscale serve --https=7810 http://127.0.0.1:7810` on the agent and open the private HTTPS URL it prints on the phone. Press Ctrl+C to stop sharing. Restrict access using your tailnet policy. Use the same approach on peers.
 
-**Treat a token like access to the computer.** Every holder can use all enabled capabilities, including the controller's peers. This MVP has one operator role. The agent serves plain HTTP; use loopback or an authenticated, encrypted tunnel. Keep tokens out of Git, URLs, logs and public services. To rotate a token, replace it with a fresh random secret, update any controllers and restart the affected agents. Run as an unprivileged user.
+**Treat a token like access to the computer.** Every holder can use all enabled capabilities, manage registrations, and control registered peers through the controller. The agent serves plain HTTP; use loopback or an authenticated, encrypted tunnel. Keep tokens out of Git, URLs, logs and public services. To rotate a token, replace it with a fresh random secret, restart that agent, and use **Edit connection** on its controllers. Run as an unprivileged user.
 
 ## Configure a device
 
@@ -91,35 +99,51 @@ entry = "auto-windows"
 
 Selecting it requests a one-time `systemctl --boot-loader-entry=auto-windows reboot`. Save your work first. A successful request doesn't verify the next boot. The device appears offline until an agent starts in the new environment.
 
-### Peers and Wake-on-LAN
+### Register devices and boot environments
 
-Run `init` and `serve` on the other machine. Append this to the controller's config using the other machine's token, private HTTPS origin and optional LAN addresses. **Add device** in the UI helps generate the block.
+1. Run `init` and `serve` on the other machine. Set up its private HTTPS address, for example with Tailscale Serve.
+2. Connect to the dashboard of the node that will manage it. Select **Add device**, enter the other machine's HTTPS origin (for example `https://legion.example.ts.net:7810`) and its token, then **Test connection**. Verify the reported identity and capabilities before registering. Only enter credentials for a trusted address.
+3. Choose a name and type, then **Register device**. This creates a physical device UUID on this controller. Each agent installation has its own stable UUID. Changing a name or endpoint preserves those IDs.
+4. For dual boot, start the other installation, then choose the original device → **Device details** → **Add boot environment**. Register the second agent with its own token. Boot switching still requires an explicitly configured boot entry on the running agent.
+5. Use **Device details** to rename, change type, edit a connection, check health or remove an installation. Editing the address requires re-entering the token and verifying the same installation UUID. Removing a registration only deletes the controller's saved data. It does not revoke a token on the remote agent.
+
+Peer connections require HTTPS to a private LAN, Tailscale or loopback address. For local testing, HTTP is allowed on literal loopback IPs such as `http://127.0.0.1:7811`. Each installation has one origin. The controller declines redirects and never sends saved credentials to the browser.
+
+Healthy installations are checked every two seconds. Failed probes back off to 30 seconds; **Check now** retries immediately. The dashboard shows per-environment latency, last seen and connection diagnostics. Last seen is checkpointed every 30 seconds and on connectivity changes. After restarting, the controller waits for live responses before enabling commands.
+
+| State | Meaning |
+|---|---|
+| Unknown | Waiting for a check |
+| Online | Authenticated agent responded |
+| Degraded | Slow response or first connection loss; failed probes immediately disable commands |
+| Offline | Unreachable or stale |
+| Unauthorized | Agent rejected the token |
+| Incompatible | Invalid response or unsupported API version |
+| Conflict | Unexpected agent UUID or multiple active installations on the same device |
+
+The controller blocks commands during a conflict. Check the addresses and separate any incorrectly grouped installations. Capabilities reflect the agent's configuration and detected metrics. Every operation is still checked by the target agent.
+
+### Wake-on-LAN
+
+On a node on the target's LAN, enable the subnet's broadcast address in the **top-level** TOML and restart that node. For example:
 
 ```toml
-[[devices]]
-id = "legion"
-name = "Legion Pro 7i"
-kind = "laptop"
-urls = ["https://legion.example.ts.net"]
-token = "REPLACE_WITH_THE_OTHER_MACHINE_TOKEN"
-mac = "AA:BB:CC:DD:EE:FF"
-broadcast = "192.168.1.255"
+wake_broadcasts = ["192.168.1.255"]
 ```
 
-Use a different token for each physical device. For multiple installations on a single computer, share that device's token across its installations and list their origins in `urls`. The controller checks them concurrently and uses the first responding agent. Configure each installation's own `environment`, actions and supported capabilities. Only one installation should be running at a time. The browser never receives peer tokens. Update older Linux controllers before adding a Windows peer with `sendinput` enabled so they recognize its backend.
-
-Wake sends a UDP magic packet to port 9 from the controller. The target needs firmware and NIC support, and the controller must be able to broadcast on its LAN. Without a `broadcast` field the default is `255.255.255.255`. Wake and selecting a boot entry are separate operations.
+Register the target while online. In its **Device details**, choose the local controller or a registered online relay and broadcast address, then enter the target NIC's MAC (for example `AA:BB:CC:DD:EE:FF`). When the target is offline and the relay is available, **Wake device** requests a UDP magic packet on port 9. The relay enforces its own broadcast allowlist. Anyone holding the relay token can request a wake packet for any MAC on those broadcasts. Firmware and NIC support are required. Wake and boot switching are separate operations.
 
 ## CLI
 
-The CLI contacts the running controller using its config. `local` names the controller machine. `status` lists peer IDs, current metrics, boot targets and actions.
+The CLI contacts the running controller using its config. `local` names the controller machine. `status` lists device UUIDs, health, metrics and capabilities. Substitute a physical device UUID from `status` for `DEVICE_ID`.
 
 ```sh
 cargo run -- status
 cargo run -- run local uptime
-cargo run -- wake legion
-cargo run -- power legion suspend --yes
-cargo run -- boot legion "Windows 11" --yes
+cargo run -- check DEVICE_ID
+cargo run -- wake DEVICE_ID
+cargo run -- power DEVICE_ID suspend --yes
+cargo run -- boot DEVICE_ID "Windows 11" --yes
 ```
 
 ## Skins
@@ -146,7 +170,7 @@ Rebuild with `pnpm build`. Vite discovers the CSS files automatically. See [the 
 
 The shared agent handles authorization of configured operations and input validation. [Platform modules](src/platform) supply local input devices, config defaults, disk selection and power commands. Only the target OS's implementation and dependencies are compiled. Both builds understand all backend names in peer responses. Tests exercise generated input events without sending them to the desktop.
 
-The web controller polls authenticated Axum endpoints. `GET /api/devices` returns the fleet; `POST /api/devices/{id}` dispatches a typed request. `GET` and `POST /api/agent` operate only on the receiving machine, so peer requests never recurse. See [the request types](src/agent.rs) for the payloads.
+The web controller polls authenticated Axum endpoints. `GET /api/devices` returns the fleet; `POST /api/devices/{id}` dispatches a typed request. `GET` and `POST /api/agent` operate only on the receiving machine, so peer requests never recurse. `POST /api/registry/test` checks credentials and `POST /api/registry` registers a verified installation. `PUT` and `DELETE` on `/api/registry/{id}` manage a device, and `/api/registry/{id}/environments/{agent}` manages an individual connection. `POST /api/registry/{id}/check` triggers a health check. See [the routes](src/server.rs) and [command types](src/agent.rs).
 
 ## License
 

@@ -10,10 +10,21 @@ const actions = [
 function makeHost(environment: string, server = false): NonNullable<Device['host']> {
   return {
     environment,
-    input: server ? null : 'demo',
-    power: ['suspend', 'restart', 'shutdown'],
-    actions: server ? actions.slice(1, 3) : actions,
-    boots: server ? [] : [environment === 'Windows 11' ? 'CachyOS' : 'Windows 11'],
+    agent_id: `demo-${environment}`,
+    version: '0.2.0',
+    api_version: 2,
+    platform: environment.startsWith('Windows') ? 'windows' : 'linux',
+    name: server ? 'Media Server' : 'Demo computer',
+    kind: server ? 'server' : 'laptop',
+    capabilities: {
+      input: server ? null : 'demo',
+      power: ['suspend', 'restart', 'shutdown'],
+      actions: server ? actions.slice(1, 3) : actions,
+      boots: server ? [] : [environment === 'Windows 11' ? 'CachyOS' : 'Windows 11'],
+      wake_broadcasts: server ? ['192.168.1.255'] : [],
+      metrics: true,
+      gpu: !server,
+    },
     metrics: {
       cpu: server ? 12 : 18,
       processor: server ? 'AMD Ryzen 5 5600G' : 'Intel Core i9-14900HX',
@@ -124,8 +135,10 @@ export function simulateCommand(d: Device, cmd: Command): Device {
   if (cmd.type === 'boot' || cmd.type === 'power') {
     const host = { ...d.host, metrics: d.host.metrics && { ...d.host.metrics, uptime: 0 } }
     if (cmd.type === 'boot') {
-      host.boots = [host.environment]
+      host.capabilities = { ...host.capabilities, boots: [host.environment] }
       host.environment = cmd.environment
+      host.platform = cmd.environment.startsWith('Windows') ? 'windows' : 'linux'
+      host.agent_id = `demo-${cmd.environment}`
     }
     return { ...d, host }
   }

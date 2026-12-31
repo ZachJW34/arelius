@@ -30,6 +30,7 @@ import {
   RotateCw,
   Server,
   Settings,
+  Settings2,
   SquareTerminal,
   X,
   Zap,
@@ -50,6 +51,7 @@ import { demoActivity, demoDevices, demoHistory, simulateCommand, tick } from '.
 import Hardware from './Hardware'
 import { LiveMetrics } from './Metrics'
 import { Remote } from './Remote'
+import { Details, Registration, lastSeen, statusLabel } from './Devices'
 import './style.css'
 
 const styles = import.meta.glob('./skins/*.css', { eager: true })
@@ -60,7 +62,8 @@ type View = keyof typeof views
 const icons = { laptop: Laptop, desktop: Monitor, server: Server }
 const powers = { restart: RotateCw, shutdown: PowerIcon, suspend: Moon }
 type Operation = { label: string; command: Command; icon: string }
-type Modal = 'connection' | 'remote' | 'add' | 'settings' | { operation: Operation } | { entry: Entry }
+type Modal =
+  'connection' | 'remote' | 'add' | 'details' | 'settings' | { operation: Operation } | { entry: Entry }
 
 function uptime(time: number) {
   return `${time >= 86400 ? `${Math.floor(time / 86400)}d ` : ''}${Math.floor(time / 3600) % 24}h ${Math.floor(time / 60) % 60}m`
@@ -211,49 +214,11 @@ function Connect({ connected, onConnect }: { connected: boolean; onConnect: (tok
     </form>
   )
 }
-function AddDevice({ demo, connect }: { demo: boolean; connect: () => void }) {
-  const [name, setName] = useState('')
-  const [url, setUrl] = useState('')
-  const [kind, setKind] = useState('desktop')
-  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'office'
-  return (
-    <>
-      <p>
-        Start an agent on the other computer. Add this block to the controller’s <code>arelius.toml</code>,
-        fill in the peer token there, then restart the controller.
-      </p>
-      <div className="row">
-        <input
-          placeholder="Device name"
-          aria-label="Device name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <select aria-label="Device type" value={kind} onChange={(e) => setKind(e.target.value)}>
-          {Object.keys(icons).map((k) => (
-            <option key={k}>{k}</option>
-          ))}
-        </select>
-      </div>
-      <input
-        placeholder="https://office.example.ts.net"
-        aria-label="Agent URL"
-        value={url}
-        onChange={(e) => setUrl(e.target.value)}
-      />
-      <pre>{`[[devices]]\nid = "${id}"\nname = ${JSON.stringify(name || 'Office')}\nkind = "${kind}"\nurls = [${JSON.stringify(url || 'https://office.example.ts.net')}]\ntoken = "REPLACE_WITH_PEER_TOKEN"`}</pre>
-      {demo && (
-        <button className="primary" onClick={connect}>
-          Connect agent <ArrowRight size={16} />
-        </button>
-      )}
-    </>
-  )
-}
-
 function Dashboard({ token, onConnect }: { token: string; onConnect: (token: string) => void }) {
   const demo = !token
-  const [skin, setSkin] = useState(() => skins.find((name) => name === localStorage.getItem('skin')) ?? 'Basic')
+  const [skin, setSkin] = useState(
+    () => skins.find((name) => name === localStorage.getItem('skin')) ?? 'Basic',
+  )
   const [view, setView] = useState<View>('Overview')
   const [selected, select] = useState('')
   const [devices, setDevices] = useState<Device[]>(() => (demo ? demoDevices() : []))
@@ -265,8 +230,10 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const current = useRef(devices)
+  const revision = useRef(0)
   const device = devices.find((d) => d.id === selected) || devices[0]
   const host = device?.host
+  const caps = host?.capabilities
   const close = () => {
     if (!busy) setModal(null)
   }
@@ -287,17 +254,30 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
     setDevices(list)
     setTimeline((old) => record(old, list, Date.now()))
   }
+  async function changed(id?: string) {
+    const list = await loadDevices(token)
+    revision.current++
+    update(list)
+    setError('')
+    if (id) {
+      select(id)
+      changeView('Overview')
+    }
+  }
+  const management = { token, devices, changed, close }
   useEffect(() => {
     let cancelled = false
     let timer: number
     async function poll() {
+      const before = revision.current
       try {
         const list = demo ? tick(current.current) : await loadDevices(token)
-        if (cancelled) return
-        update(list)
-        setError('')
+        if (!cancelled && before === revision.current) {
+          update(list)
+          setError('')
+        }
       } catch (e) {
-        if (!cancelled) setError(String(e))
+        if (!cancelled && before === revision.current) setError(String(e))
       }
       if (!cancelled) timer = window.setTimeout(poll, 2000)
     }
@@ -313,7 +293,10 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
     setModal((old) =>
       old === 'remote' || (old && typeof old === 'object' && 'operation' in old) ? null : old,
     )
-  }, [device?.id, host?.environment, error])
+  }, [device?.id, host?.agent_id, host?.environment, error])
+  useEffect(() => {
+    setModal((old) => (old === 'details' ? null : old))
+  }, [device?.id])
   useEffect(() => {
     const click = (e: PointerEvent) => {
       if (!(e.target as Element).closest('.drop')) setMenu('')
@@ -333,20 +316,20 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
   }, [])
 
   const boots =
-    host?.boots.map((environment) => ({
+    caps?.boots.map((environment) => ({
       command: { type: 'boot', environment } as Command,
       icon: environment.startsWith('Windows') ? 'windows' : 'boot',
       label: `Boot ${environment.replace(/^Windows \d+$/, 'Windows')}`,
     })) || []
   const actions: Operation[] = [
     ...boots,
-    ...(host?.actions.map(({ id, name }) => ({
+    ...(caps?.actions.map(({ id, name }) => ({
       command: { type: 'run', id } as Command,
       label: name,
       icon: id,
     })) || []),
   ]
-  const power = host?.power || []
+  const power = caps?.power || []
   const environment = host?.environment
   async function run({ label, command }: Operation) {
     setBusy(true)
@@ -517,9 +500,16 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
               <Icon size={23} />
               <span>
                 <b>{d.name}</b>
-                <small>{d.host?.environment || d.lastEnvironment || 'Offline'}</small>
+                <small>
+                  {d.health && d.health.status !== 'online'
+                    ? statusLabel(d.health.status)
+                    : d.host?.environment || d.lastEnvironment || 'Offline'}
+                </small>
               </span>
-              <i title={d.host ? 'Online' : 'Offline'} className={`dot end ${d.host ? 'online' : ''}`} />
+              <i
+                title={d.health ? statusLabel(d.health.status) : d.host ? 'Online' : 'Offline'}
+                className={`dot end ${d.health && ['conflict', 'unauthorized', 'incompatible', 'degraded'].includes(d.health.status) ? 'demo' : d.host ? 'online' : ''}`}
+              />
             </button>
           )
         })}
@@ -552,9 +542,11 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
               <div className="hero-body">
                 <div className="row device-title">
                   <h1>{device.name}</h1>
-                  <span className="status">
+                  <span
+                    className={`status ${device.health && device.health.status !== 'online' ? 'warning' : ''}`}
+                  >
                     <i className={`dot ${host ? 'online' : ''}`} />
-                    {host ? 'Online' : 'Offline'}
+                    {device.health ? statusLabel(device.health.status) : host ? 'Online' : 'Offline'}
                   </span>
                 </div>
                 <div className="meta row">
@@ -597,44 +589,54 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
                       </span>
                     </>
                   )}
+                  {device.health?.latency_ms != null && <span>{device.health.latency_ms} ms</span>}
                 </div>
+                {!host && device.health && (
+                  <p className="diagnostic">
+                    {lastSeen(device.health.last_seen)}
+                    {device.health.detail && ` · ${device.health.detail}`}
+                  </p>
+                )}
                 <div className="row controls">
                   {host ? (
                     <>
-                      <button className="primary" onClick={() => open('remote')}>
-                        <MousePointer2 size={17} />
-                        Remote input
-                      </button>
-                      <div className="drop">
-                        <button onClick={() => toggle('power')}>
-                          <PowerIcon size={16} />
-                          Power
-                          <ChevronDown size={14} />
+                      {caps?.input && (
+                        <button className="primary" onClick={() => open('remote')}>
+                          <MousePointer2 size={17} />
+                          Remote input
                         </button>
-                        {menu === 'power' && (
-                          <div className="popup">
-                            {power.map((operation) => {
-                              const Icon = powers[operation]
-                              return (
-                                <button
-                                  key={operation}
-                                  onClick={() =>
-                                    confirm({
-                                      command: { type: 'power', operation },
-                                      icon: 'power',
-                                      label: powerLabels[operation],
-                                    })
-                                  }
-                                >
-                                  <Icon size={15} />
-                                  {powerLabels[operation]}
-                                </button>
-                              )
-                            })}
-                            {!power.length && <small>Power controls disabled in arelius.toml</small>}
-                          </div>
-                        )}
-                      </div>
+                      )}
+                      {power.length > 0 && (
+                        <div className="drop">
+                          <button onClick={() => toggle('power')}>
+                            <PowerIcon size={16} />
+                            Power
+                            <ChevronDown size={14} />
+                          </button>
+                          {menu === 'power' && (
+                            <div className="popup">
+                              {power.map((operation) => {
+                                const Icon = powers[operation]
+                                return (
+                                  <button
+                                    key={operation}
+                                    onClick={() =>
+                                      confirm({
+                                        command: { type: 'power', operation },
+                                        icon: 'power',
+                                        label: powerLabels[operation],
+                                      })
+                                    }
+                                  >
+                                    <Icon size={15} />
+                                    {powerLabels[operation]}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </>
                   ) : device.can_wake ? (
                     <button
@@ -646,8 +648,12 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
                       <Zap size={16} />
                       Wake device
                     </button>
-                  ) : (
-                    <span>Wake-on-LAN is not configured.</span>
+                  ) : null}
+                  {!demo && (
+                    <button className="details-btn" onClick={() => open('details')}>
+                      <Settings2 size={16} />
+                      Device details
+                    </button>
                   )}
                 </div>
               </div>
@@ -667,12 +673,28 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
       )}
       {modal === 'add' && (
         <Dialog title="Add device" close={close}>
-          <AddDevice demo={demo} connect={connection} />
+          {demo ? (
+            <>
+              <p>Connect to your local controller to register and manage devices.</p>
+              <button className="primary" onClick={connection}>
+                Connect agent <ArrowRight size={16} />
+              </button>
+            </>
+          ) : (
+            <Registration {...management} />
+          )}
+        </Dialog>
+      )}
+      {modal === 'details' && device && (
+        <Dialog title={device.name} close={close}>
+          <Details {...management} device={device} />
         </Dialog>
       )}
       {modal === 'settings' && (
         <Dialog title="Settings" close={close}>
-          <p>Arelius v0.1.0 · {demo ? 'Simulated devices' : location.host}</p>
+          <p>
+            Arelius v{devices[0]?.host?.version || '0.2.0'} · {demo ? 'Simulated devices' : location.host}
+          </p>
           <button className="wide" onClick={connection}>
             <Radio size={16} />
             Agent connection
@@ -699,10 +721,10 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
         <Dialog title={`Remote input · ${device.name}`} close={close}>
           {error || !host ? (
             <p className="error">Device unavailable.</p>
-          ) : host.input ? (
+          ) : caps?.input ? (
             <Remote
               demo={demo}
-              backend={host.input}
+              backend={caps.input}
               send={async (event) => {
                 if (!demo) await api(token, device, { type: 'input', event })
               }}

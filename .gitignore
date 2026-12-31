@@ -4,3 +4,4 @@
 /arelius.toml
 *.local.toml
 *.tsbuildinfo
+*.sqlite3*

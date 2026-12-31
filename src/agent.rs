@@ -1,5 +1,5 @@
 use crate::{
-    config::{Config, Peer, Power, mac_bytes},
+    config::{Config, Power, mac_bytes},
     platform::{self, InputDevice},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -12,6 +12,7 @@ use tokio::{net::UdpSocket, process::Command};
 pub enum Request {
     Run { id: String },
     Wake,
+    Relay { mac: String, broadcast: Ipv4Addr },
     Power { operation: Power },
     Boot { environment: String },
     Input { event: Input },
@@ -90,6 +91,13 @@ pub async fn run(cfg: &Config, input: Option<&InputDevice>, req: Request) -> Res
             return input.send(event).await;
         }
         Request::Wake => bail!("wake requires a peer with a MAC address"),
+        Request::Relay { mac, broadcast } => {
+            ensure!(
+                cfg.wake_broadcasts.contains(&broadcast),
+                "wake broadcast not enabled on this relay"
+            );
+            return wake(&mac, broadcast).await;
+        }
     };
     platform::execute(cmd, None).await
 }
@@ -102,16 +110,11 @@ fn packet(mac: [u8; 6]) -> [u8; 102] {
     bytes
 }
 
-pub async fn wake(peer: &Peer) -> Result<String> {
-    let mac = mac_bytes(peer.mac.as_deref().context("missing Wake-on-LAN address")?)?;
+async fn wake(address: &str, broadcast: Ipv4Addr) -> Result<String> {
+    let mac = mac_bytes(address)?;
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
     socket.set_broadcast(true)?;
-    socket
-        .send_to(
-            &packet(mac),
-            (peer.broadcast.unwrap_or(Ipv4Addr::BROADCAST), 9),
-        )
-        .await?;
+    socket.send_to(&packet(mac), (broadcast, 9)).await?;
     Ok("Wake packet sent".into())
 }
 

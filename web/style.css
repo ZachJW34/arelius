@@ -751,6 +751,113 @@ dialog .row + input {
   height: 16px;
   font: 12px var(--mono);
 }
+.management {
+  display: grid;
+  gap: 15px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.management :is(p, .row) {
+  margin-bottom: 0;
+}
+.management :is(p, small) {
+  line-height: 1.5;
+}
+.management label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 520;
+  color: var(--secondary);
+}
+.management :is(input, select) {
+  font-size: 14px;
+  color: var(--text);
+  font-weight: 430;
+  padding: 10px;
+  text-overflow: ellipsis;
+}
+.management .fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 10px;
+}
+.management .environment,
+.connected-box {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--button);
+}
+.connected-box {
+  border-color: color-mix(in srgb, var(--accent), transparent 66%);
+}
+.management .environment .row:last-child {
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+}
+.management .link {
+  color: var(--secondary);
+  font-size: 12px;
+}
+.management .danger {
+  color: #ffb1ad;
+  border-color: #ff928d55;
+}
+.management .capabilities {
+  display: grid;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.management .capabilities .row {
+  flex-wrap: wrap;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chips span {
+  font-size: 11px;
+  font-weight: 540;
+  border-radius: var(--button);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  padding: 4px 8px;
+}
+dialog:has(.management) {
+  max-width: min(490px, calc(100% - 24px));
+}
+.status.warning {
+  color: var(--vram);
+}
+.diagnostic {
+  margin: -12px 0 18px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  color: var(--secondary);
+}
+.controls:has(.details-btn) {
+  flex-wrap: wrap;
+}
+.controls .details-btn:only-child {
+  color: var(--accent);
+}
+@media (max-width: 540px) {
+  .management :is(input, select) {
+    font-size: 16px;
+  }
+  .management .row {
+    flex-wrap: wrap;
+  }
+  .controls:has(.details-btn) > button.primary {
+    flex: 1;
+  }
+}
 @media (min-width: 1600px) {
   .hero {
     min-height: 240px;

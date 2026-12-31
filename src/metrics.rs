@@ -12,12 +12,12 @@ pub struct Metrics {
     memory_total: u64,
     disk: u64,
     disk_total: u64,
-    gpu: Option<Gpu>,
+    pub gpu: Option<Gpu>,
     uptime: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Gpu {
+pub struct Gpu {
     name: String,
     usage: u32,
     temperature: Option<u32>,

@@ -25,7 +25,7 @@ pub struct Config {
     #[serde(default)]
     pub boots: Vec<Boot>,
     #[serde(default)]
-    pub devices: Vec<Peer>,
+    pub wake_broadcasts: Vec<Ipv4Addr>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -70,16 +70,8 @@ pub struct Boot {
     pub entry: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Peer {
-    pub id: String,
-    pub name: String,
-    pub kind: Kind,
-    pub urls: Vec<String>,
-    pub token: String,
-    pub mac: Option<String>,
-    pub broadcast: Option<Ipv4Addr>,
+pub fn valid_token(s: &str) -> bool {
+    s.len() >= 32 && s.bytes().all(|b| b.is_ascii_graphic())
 }
 
 pub fn validate_id(id: &str) -> Result<()> {
@@ -113,42 +105,23 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text =
             fs::read_to_string(path).context("cannot read config; run `arelius init` first")?;
+        if toml::from_str::<toml::Table>(&text).is_ok_and(|table| table.contains_key("devices")) {
+            anyhow::bail!(
+                "v0.2 stores peers in SQLite. Back up this file, remove [[devices]] and register agents in the dashboard."
+            );
+        }
         let cfg: Self =
             toml::from_str(&text).map_err(|e| anyhow::anyhow!("config error: {}", e.message()))?;
         platform::validate_config(&cfg)?;
-        let mut ids = HashSet::from(["local"]);
-        let valid_token = |s: &str| s.len() >= 32 && s.bytes().all(|b| b.is_ascii_graphic());
+        let mut ids = HashSet::new();
+        ensure!(
+            !cfg.name.trim().is_empty() && !cfg.environment.trim().is_empty(),
+            "name and environment must not be empty"
+        );
         ensure!(
             valid_token(&cfg.token),
             "use an access token of at least 32 ASCII characters"
         );
-        let mut tokens = HashSet::from([&cfg.token]);
-        for peer in &cfg.devices {
-            validate_id(&peer.id)?;
-            ensure!(ids.insert(&peer.id), "duplicate device id");
-            ensure!(
-                valid_token(&peer.token) && tokens.insert(&peer.token),
-                "use a separate access token for each agent"
-            );
-            ensure!(!peer.urls.is_empty(), "missing peer URL");
-            for url in &peer.urls {
-                let u = reqwest::Url::parse(url)?;
-                ensure!(
-                    matches!(u.scheme(), "http" | "https")
-                        && u.host().is_some()
-                        && u.path() == "/"
-                        && u.query().is_none()
-                        && u.fragment().is_none()
-                        && u.username().is_empty()
-                        && u.password().is_none(),
-                    "expected peer origin"
-                );
-            }
-            if let Some(mac) = &peer.mac {
-                mac_bytes(mac)?;
-            }
-        }
-        ids.clear();
         for action in &cfg.actions {
             validate_id(&action.id)?;
             ensure!(ids.insert(&action.id), "duplicate action id");
@@ -196,6 +169,7 @@ name = {name:?}
 kind = "{kind}"
 environment = {os:?}
 power = []
+wake_broadcasts = [] # e.g. ["192.168.1.255"] to allow LAN wake packets
 {defaults}"#
     )?;
     println!(
