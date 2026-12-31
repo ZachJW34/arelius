@@ -702,14 +702,16 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
           ) : host.input ? (
             <Remote
               demo={demo}
+              backend={host.input}
               send={async (event) => {
                 if (!demo) await api(token, device, { type: 'input', event })
               }}
             />
           ) : (
             <p>
-              Remote input is disabled. Install xdotool for X11 or configure ydotool for Wayland. Set{' '}
-              <code>input</code> in this agent’s configuration and restart it.
+              Remote input is disabled. On Linux with access to <code>/dev/uinput</code>, set{' '}
+              <code>input = &quot;uinput&quot;</code> in this agent’s configuration and restart it.
+              The xdotool and ydotool backends are also supported.
             </p>
           )}
         </Dialog>

@@ -1,5 +1,6 @@
 use crate::config::{Backend, Config, Peer, Power, mac_bytes};
 use anyhow::{Context, Result, bail, ensure};
+use evdev::KeyCode;
 use serde::{Deserialize, Serialize};
 use std::{net::Ipv4Addr, process::Stdio, time::Duration};
 use tokio::{
@@ -27,6 +28,42 @@ pub enum Input {
     Scroll { up: bool },
     Text { text: String },
     Key { key: String },
+}
+
+// The same allowlist drives all three backends and the virtual keyboard capabilities.
+pub(crate) const KEYS: &[(&str, &str, KeyCode)] = &[
+    ("Enter", "Return", KeyCode::KEY_ENTER),
+    ("Backspace", "BackSpace", KeyCode::KEY_BACKSPACE),
+    ("Tab", "Tab", KeyCode::KEY_TAB),
+    ("Escape", "Escape", KeyCode::KEY_ESC),
+    ("Left", "Left", KeyCode::KEY_LEFT),
+    ("Right", "Right", KeyCode::KEY_RIGHT),
+    ("Up", "Up", KeyCode::KEY_UP),
+    ("Down", "Down", KeyCode::KEY_DOWN),
+    ("Space", "space", KeyCode::KEY_SPACE),
+    ("Play", "XF86AudioPlay", KeyCode::KEY_PLAYPAUSE),
+    ("Mute", "XF86AudioMute", KeyCode::KEY_MUTE),
+    ("VolumeUp", "XF86AudioRaiseVolume", KeyCode::KEY_VOLUMEUP),
+    (
+        "VolumeDown",
+        "XF86AudioLowerVolume",
+        KeyCode::KEY_VOLUMEDOWN,
+    ),
+];
+
+pub(crate) fn lookup_key(key: &str) -> Result<(&'static str, KeyCode)> {
+    KEYS.iter()
+        .find(|(name, _, _)| *name == key)
+        .map(|&(_, symbol, code)| (symbol, code))
+        .context("unsupported key")
+}
+
+pub(crate) fn validate_text(text: &str) -> Result<()> {
+    ensure!(
+        !text.is_empty() && text.len() <= 256 && !text.contains(char::is_control),
+        "send up to 256 bytes of printable text"
+    );
+    Ok(())
 }
 
 fn input_args(backend: Backend, event: Input) -> Result<Vec<String>> {
@@ -57,31 +94,14 @@ fn input_args(backend: Backend, event: Input) -> Result<Vec<String>> {
         Input::Scroll { up } if x11 => vec!["click", if up { "4" } else { "5" }],
         Input::Scroll { up } => vec!["mousemove", "-w", "--", "0", if up { "1" } else { "-1" }],
         Input::Text { text } => {
-            ensure!(
-                !text.is_empty() && text.len() <= 256 && !text.contains(char::is_control),
-                "send up to 256 bytes of printable text"
-            );
+            validate_text(&text)?;
             // Keep typed text out of process listings and disable escape expansion.
             vec!["type", "--file", "-"]
         }
         Input::Key { key } => {
-            let (symbol, code) = match key.as_str() {
-                "Enter" => ("Return", 28),
-                "Backspace" => ("BackSpace", 14),
-                "Tab" => ("Tab", 15),
-                "Escape" => ("Escape", 1),
-                "Left" => ("Left", 105),
-                "Right" => ("Right", 106),
-                "Up" => ("Up", 103),
-                "Down" => ("Down", 108),
-                "Space" => ("space", 57),
-                "Play" => ("XF86AudioPlay", 164),
-                "Mute" => ("XF86AudioMute", 113),
-                "VolumeUp" => ("XF86AudioRaiseVolume", 115),
-                "VolumeDown" => ("XF86AudioLowerVolume", 114),
-                _ => bail!("unsupported key"),
-            };
+            let (symbol, code) = lookup_key(&key)?;
             if !x11 {
+                let code = code.code();
                 return Ok(vec!["key".into(), format!("{code}:1"), format!("{code}:0")]);
             }
             vec!["key", symbol]
@@ -126,6 +146,7 @@ fn command(cfg: &Config, req: Request) -> Result<Command> {
         Request::Input { event } => {
             let backend = cfg.input.context("remote input is disabled")?;
             cmd = Command::new(match backend {
+                Backend::Uinput => bail!("native input unavailable"),
                 Backend::Xdotool => "/usr/bin/xdotool",
                 Backend::Ydotool => "/usr/bin/ydotool",
             });

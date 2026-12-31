@@ -14,7 +14,15 @@ import {
 } from 'lucide-react'
 import type { InputEvent } from './model'
 
-export function Remote({ send, demo }: { send: (event: InputEvent) => Promise<void>; demo: boolean }) {
+export function Remote({
+  send,
+  demo,
+  backend,
+}: {
+  send: (event: InputEvent) => Promise<void>
+  demo: boolean
+  backend: string
+}) {
   const [text, setText] = useState('')
   const [error, setError] = useState('')
   const [feedback, setFeedback] = useState('')
@@ -126,7 +134,12 @@ export function Remote({ send, demo }: { send: (event: InputEvent) => Promise<vo
       >
         <input
           aria-label="Text to type"
-          placeholder="Type on device…"
+          placeholder={backend === 'uinput' ? 'Type on device (US ASCII)…' : 'Type on device…'}
+          pattern={backend === 'uinput' ? '[ -~]+' : undefined}
+          title={backend === 'uinput' ? 'Use printable US ASCII characters' : undefined}
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
           maxLength={64}
           value={text}
           onChange={(e) => setText(e.target.value)}

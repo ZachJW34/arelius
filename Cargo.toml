@@ -8,6 +8,7 @@ license = "MIT OR Apache-2.0"
 anyhow = "1"
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
+evdev = "0.13"
 libc = "0.2"
 nvml-wrapper = "0.13"
 rand = "0.9"

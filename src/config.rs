@@ -39,6 +39,7 @@ pub enum Kind {
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
+    Uinput,
     Xdotool,
     Ydotool,
 }
@@ -197,7 +198,7 @@ name = {name:?}
 kind = "{kind}"
 environment = {os:?}
 power = []
-# input = "xdotool"
+# input = "uinput"
 
 [[actions]]
 id = "uptime"

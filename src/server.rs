@@ -2,6 +2,7 @@ use crate::{
     agent::{self, Request},
     config::{Backend, Config, Kind, Peer, Power},
     metrics::{self, Metrics},
+    uinput::NativeInput,
 };
 use anyhow::Result;
 use axum::{
@@ -55,6 +56,7 @@ type ApiResult = Result<String, (StatusCode, String)>;
 
 struct Controller {
     cfg: Config,
+    native: Option<NativeInput>,
     metrics: watch::Receiver<Option<Metrics>>,
     peers: Vec<watch::Receiver<PeerState>>,
     slots: Semaphore,
@@ -186,9 +188,11 @@ async fn local(
         .slots
         .try_acquire()
         .map_err(|_| (StatusCode::TOO_MANY_REQUESTS, "agent is busy".into()))?;
-    agent::run(&app.cfg, req)
-        .await
-        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))
+    match (&app.native, req) {
+        (Some(input), Request::Input { event }) => input.send(event).await,
+        (_, req) => agent::run(&app.cfg, req).await,
+    }
+    .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))
 }
 
 async fn dispatch(
@@ -245,6 +249,10 @@ pub async fn serve(cfg: Config, web: PathBuf, client: Client) -> Result<()> {
     let (senders, peers): (Vec<_>, Vec<_>) =
         cfg.devices.iter().map(|_| watch::channel(None)).unzip();
     let app = Arc::new(Controller {
+        native: match cfg.input {
+            Some(Backend::Uinput) => Some(NativeInput::open()?),
+            _ => None,
+        },
         cfg,
         metrics: metrics::sample(),
         peers,
@@ -322,6 +330,7 @@ mod tests {
         let client = client()?;
         let controller = Arc::new(Controller {
             cfg,
+            native: None,
             metrics: watch::channel(None).1,
             peers: vec![],
             slots: Semaphore::new(1),

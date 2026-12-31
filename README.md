@@ -34,12 +34,24 @@ name = "Legion Pro 7i"
 kind = "laptop"                  # laptop, desktop or server
 environment = "CachyOS"
 power = ["suspend", "restart"]   # add "shutdown" if wanted
-input = "ydotool"                # omit to disable
+input = "uinput"                 # omit to disable
 ```
 
 - **Metrics:** `sysinfo` samples CPU, RAM, root filesystem usage, uptime and available CPU temperature sensors every two seconds. NVML adds utilization, temperature and VRAM for the first supported NVIDIA GPU. The cards show storage in place of GPU metrics on machines without NVML. Graph history covers up to five minutes in the browser. Activity records this tab's commands in memory, up to 100 entries.
-- **Remote input:** for X11 install `/usr/bin/xdotool` and run the agent in the graphical session. For Wayland use a recent `/usr/bin/ydotool` with wheel support and a running `ydotoold` whose socket your user can access. Set `YDOTOOL_SOCKET` in the agent environment if needed. Keep access to that socket private. Input can control the whole desktop. Keyboard layout and Unicode support depend on the backend. Use the right edge of the touchpad to scroll.
 - **Power:** `systemctl` must already permit the selected operation for the agent user. Arelius does not run `sudo` or install polkit rules. Boot entries independently authorize a reboot into a specific target.
+
+### Remote input
+
+On Linux (Wayland or X11), set `input = "uinput"` if your desktop user can read and write `/dev/uinput`. Restart the agent to create a virtual mouse and keyboard for the lifetime of the server. No helper daemon is needed. If device access is denied at startup, remove the setting or choose another backend. Keep the agent unprivileged.
+
+**Anyone with the token can send input to the active desktop, including a lock screen.** Use this only on a trusted, single-user machine. Omit `input` and restart to disable it.
+
+Open **Remote input** from another device. Drag to move, tap to click and drag along the right edge to scroll. Text goes to the focused application. Native typing sends printable ASCII using US keyboard positions; the active layout, Caps Lock and held modifiers affect the result. Test in an empty text editor first.
+
+Other backends:
+
+- `input = "xdotool"`: install `/usr/bin/xdotool` and run the agent in the X11 graphical session.
+- `input = "ydotool"`: use a recent `/usr/bin/ydotool` with wheel support and a running `ydotoold`. Keep its socket private and set `YDOTOOL_SOCKET` in the agent environment if needed.
 
 ### Actions
 
