@@ -83,26 +83,47 @@ if (!$Upgrade) {
     if ($LASTEXITCODE) { throw 'Installation failed. Check service-status before retrying.' }
     Grant-ServiceControl
 } else {
-    $backup = "$app\previous"
-    if (Test-Path $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
+    # Stage on the destination volume before interrupting either process.
+    $id = [guid]::NewGuid().ToString()
+    $backup = "$app\previous-$id"
+    $stage = "$app\staging-$id"
     New-Item -ItemType Directory -Path $backup | Out-Null
-    Copy-Item -LiteralPath $exe,"$app\dist" -Destination $backup -Recurse
-    Stop-ScheduledTask -InputObject $helper
-    Stop-Service Arelius
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    Copy-Item -LiteralPath $source,"$release\dist" -Destination $stage -Recurse
+    $replaced = $false
     try {
-        Copy-Item -LiteralPath $source -Destination $exe -Force
-        Remove-Item -LiteralPath "$app\dist" -Recurse
-        Copy-Item -LiteralPath "$release\dist" -Destination "$app\dist" -Recurse
+        Stop-ScheduledTask -InputObject $helper
+        Stop-Service Arelius
+        # Both stop requests can return while the old image is still mapped.
+        # Ignore the separate dev executable and never kill unrelated processes.
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while (Get-Process -Name arelius -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'Installed executable is still in use' }
+            Start-Sleep -Milliseconds 200
+        }
+        [IO.File]::Replace("$stage\arelius.exe", $exe, "$backup\arelius.exe")
+        $replaced = $true
+        Move-Item -LiteralPath "$app\dist" -Destination $backup
+        Move-Item -LiteralPath "$stage\dist" -Destination $app
         Start-Service Arelius
     } catch {
-        Copy-Item -LiteralPath "$backup\arelius.exe" -Destination $exe -Force
-        if (Test-Path "$app\dist") { Remove-Item -LiteralPath "$app\dist" -Recurse }
-        Copy-Item -LiteralPath "$backup\dist" -Destination "$app\dist" -Recurse
-        Start-Service Arelius
+        if ($replaced) {
+            [IO.File]::Replace("$backup\arelius.exe", $exe, "$stage\failed.exe")
+            if (Test-Path "$backup\dist") {
+                if (Test-Path "$app\dist") { Move-Item -LiteralPath "$app\dist" -Destination $stage }
+                Move-Item -LiteralPath "$backup\dist" -Destination $app
+            }
+        }
         throw
     } finally {
-        Start-ScheduledTask -InputObject $helper
+        try {
+            if ((Get-Service Arelius).Status -eq 'Stopped') { Start-Service Arelius }
+        } finally {
+            Start-ScheduledTask -InputObject $helper
+        }
     }
+    Remove-Item -LiteralPath $stage
+    Write-Host "Previous version saved in $backup"
 }
 & $exe service-status
 if ($LASTEXITCODE) { throw 'Check service and task status' }
