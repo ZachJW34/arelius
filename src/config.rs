@@ -1,3 +1,4 @@
+use crate::platform;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -5,7 +6,6 @@ use std::{
     fs,
     io::Write,
     net::{Ipv4Addr, SocketAddr},
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
@@ -39,6 +39,7 @@ pub enum Kind {
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Backend {
+    SendInput,
     Uinput,
     Xdotool,
     Ydotool,
@@ -114,6 +115,7 @@ impl Config {
             fs::read_to_string(path).context("cannot read config; run `arelius init` first")?;
         let cfg: Self =
             toml::from_str(&text).map_err(|e| anyhow::anyhow!("config error: {}", e.message()))?;
+        platform::validate_config(&cfg)?;
         let mut ids = HashSet::from(["local"]);
         let valid_token = |s: &str| s.len() >= 32 && s.bytes().all(|b| b.is_ascii_graphic());
         ensure!(
@@ -178,18 +180,14 @@ pub fn init(path: &Path) -> Result<()> {
         rand::random::<u128>(),
         rand::random::<u128>()
     );
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.write(true).create_new(true).open(path)?;
     let name = sysinfo::System::host_name().unwrap_or_else(|| "My computer".into());
-    let os = sysinfo::System::name().unwrap_or_else(|| "Linux".into());
-    let kind = if Path::new("/sys/class/power_supply/BAT0").exists() {
-        "laptop"
-    } else {
-        "desktop"
-    };
+    let os = sysinfo::System::name().unwrap_or_else(|| std::env::consts::OS.into());
+    let kind = platform::default_kind();
+    let defaults = platform::defaults();
     write!(
         file,
         r#"bind = "127.0.0.1:7810"
@@ -198,24 +196,40 @@ name = {name:?}
 kind = "{kind}"
 environment = {os:?}
 power = []
-# input = "uinput"
-
-[[actions]]
-id = "uptime"
-name = "Show uptime"
-program = "/usr/bin/uptime"
-args = ["-p"]
-
-[[actions]]
-id = "disk"
-name = "Disk usage"
-program = "/usr/bin/df"
-args = ["-h", "/"]
-"#
+{defaults}"#
     )?;
     println!(
         "Created {}. Use the token in that file to connect to the agent.",
         path.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_config_is_usable_and_opt_in() -> Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("arelius-{:032x}.toml", rand::random::<u128>()));
+        init(&path)?;
+        assert!(init(&path).is_err());
+        let loaded = Config::load(&path);
+        fs::remove_file(path)?;
+        let mut cfg = loaded?;
+        assert!(cfg.input.is_none() && cfg.boots.is_empty() && cfg.power.is_empty());
+        assert!(cfg.bind.ip().is_loopback());
+        assert_eq!(cfg.actions.len(), 2);
+        let (native, foreign) = if cfg!(windows) {
+            (Backend::SendInput, Backend::Uinput)
+        } else {
+            (Backend::Uinput, Backend::SendInput)
+        };
+        cfg.input = Some(native);
+        platform::validate_config(&cfg)?;
+        cfg.input = Some(foreign);
+        assert!(platform::validate_config(&cfg).is_err());
+        Ok(())
+    }
 }

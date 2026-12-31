@@ -44,6 +44,7 @@ pub fn sample() -> watch::Receiver<Option<Metrics>> {
         let mut system = System::new();
         system.refresh_cpu_all();
         let mut disks = Disks::new_with_refreshed_list();
+        let root = crate::platform::system_drive();
         let mut sensors = Components::new_with_refreshed_list();
         let nvml = Nvml::init().ok();
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
@@ -54,7 +55,7 @@ pub fn sample() -> watch::Receiver<Option<Metrics>> {
             sensors.refresh(false);
             let (disk, disk_total) = disks
                 .iter()
-                .find(|d| d.mount_point() == std::path::Path::new("/"))
+                .find(|d| d.mount_point() == root)
                 .map(|d| {
                     (
                         d.total_space().saturating_sub(d.available_space()),

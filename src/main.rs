@@ -1,8 +1,8 @@
 mod agent;
 mod config;
 mod metrics;
+mod platform;
 mod server;
-mod uinput;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};

@@ -1,5 +1,6 @@
 //! Persistent Linux virtual devices. Only created when the agent opts in.
-use crate::agent::{Input, KEYS, lookup_key, validate_text};
+use super::input::linux_key;
+use crate::agent::{Input, Key};
 use anyhow::{Context, Result};
 use evdev::{
     AttributeSet, InputEvent, KeyCode, KeyEvent, RelativeAxisCode as Axis, RelativeAxisEvent,
@@ -15,6 +16,22 @@ struct Devices {
     mouse: VirtualDevice,
     keyboard: VirtualDevice,
 }
+
+const KEYS: &[Key] = &[
+    Key::Enter,
+    Key::Backspace,
+    Key::Tab,
+    Key::Escape,
+    Key::Left,
+    Key::Right,
+    Key::Up,
+    Key::Down,
+    Key::Space,
+    Key::Play,
+    Key::Mute,
+    Key::VolumeUp,
+    Key::VolumeDown,
+];
 
 pub struct NativeInput(Arc<Mutex<Devices>>);
 
@@ -33,7 +50,7 @@ impl NativeInput {
                 Axis::REL_WHEEL,
             ]))?
             .build()?;
-        let mut keys = AttributeSet::from_iter(KEYS.iter().map(|&(_, _, key)| key));
+        let mut keys = AttributeSet::from_iter(KEYS.iter().map(|&key| linux_key(key).1));
         keys.insert(KeyCode::KEY_LEFTSHIFT);
         for &(first, plain, _) in ROWS {
             for offset in 0..plain.len() {
@@ -129,9 +146,8 @@ fn dispatch(
             },
             false,
         )?,
-        Input::Key { key } => tap(Target::Keyboard, lookup_key(&key)?.1, false)?,
+        Input::Key { key } => tap(Target::Keyboard, linux_key(key).1, false)?,
         Input::Text { text } => {
-            validate_text(&text)?;
             // Reject the entire string before typing anything into the focused app.
             let strokes = text.bytes().map(stroke).collect::<Result<Vec<_>>>()?;
             for (code, shift) in strokes {
@@ -192,9 +208,10 @@ mod tests {
 
     #[test]
     fn keyboard_and_media_taps_are_balanced() {
-        for &(key, _, code) in KEYS {
+        for &key in KEYS {
+            let code = linux_key(key).1;
             assert_eq!(
-                reports(Input::Key { key: key.into() }),
+                reports(Input::Key { key }),
                 [
                     (Target::Keyboard, vec![*KeyEvent::new(code, 1)]),
                     (Target::Keyboard, vec![*KeyEvent::new(code, 0)]),
@@ -240,25 +257,10 @@ mod tests {
     }
 
     #[test]
-    fn invalid_input_emits_nothing() {
-        for event in [
-            Input::Text {
-                text: String::new(),
-            },
-            Input::Text {
-                text: "abc\n".into(),
-            },
-            Input::Text {
-                text: "hello 🐈".into(),
-            },
-            Input::Text {
-                text: "a".repeat(257),
-            },
-            Input::Key {
-                key: "unknown".into(),
-            },
-        ] {
-            assert!(dispatch(event, |_, _| panic!("unexpected input")).is_err());
-        }
+    fn non_ascii_emits_nothing() {
+        let event = Input::Text {
+            text: "hello 🐈".into(),
+        };
+        assert!(dispatch(event, |_, _| panic!("unexpected input")).is_err());
     }
 }

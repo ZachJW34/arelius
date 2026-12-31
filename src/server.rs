@@ -2,7 +2,7 @@ use crate::{
     agent::{self, Request},
     config::{Backend, Config, Kind, Peer, Power},
     metrics::{self, Metrics},
-    uinput::NativeInput,
+    platform::InputDevice,
 };
 use anyhow::Result;
 use axum::{
@@ -56,7 +56,7 @@ type ApiResult = Result<String, (StatusCode, String)>;
 
 struct Controller {
     cfg: Config,
-    native: Option<NativeInput>,
+    input: Option<InputDevice>,
     metrics: watch::Receiver<Option<Metrics>>,
     peers: Vec<watch::Receiver<PeerState>>,
     slots: Semaphore,
@@ -188,11 +188,9 @@ async fn local(
         .slots
         .try_acquire()
         .map_err(|_| (StatusCode::TOO_MANY_REQUESTS, "agent is busy".into()))?;
-    match (&app.native, req) {
-        (Some(input), Request::Input { event }) => input.send(event).await,
-        (_, req) => agent::run(&app.cfg, req).await,
-    }
-    .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))
+    agent::run(&app.cfg, app.input.as_ref(), req)
+        .await
+        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))
 }
 
 async fn dispatch(
@@ -249,10 +247,7 @@ pub async fn serve(cfg: Config, web: PathBuf, client: Client) -> Result<()> {
     let (senders, peers): (Vec<_>, Vec<_>) =
         cfg.devices.iter().map(|_| watch::channel(None)).unzip();
     let app = Arc::new(Controller {
-        native: match cfg.input {
-            Some(Backend::Uinput) => Some(NativeInput::open()?),
-            _ => None,
-        },
+        input: cfg.input.map(InputDevice::open).transpose()?,
         cfg,
         metrics: metrics::sample(),
         peers,
@@ -309,8 +304,85 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn forwards_input_to_a_peer_with_another_backend() -> Result<()> {
+        let (environment, backend) = if cfg!(windows) {
+            ("Linux", "uinput")
+        } else {
+            ("Windows", "sendinput")
+        };
+        let info = json!({
+            "environment": environment, "input": backend, "power": [],
+            "actions": [], "boots": [], "metrics": null,
+        });
+        let peer = Router::new().route(
+            "/api/agent",
+            get(move || async move { Json(info) }).post(
+                move |headers: axum::http::HeaderMap,
+                      Query(target): Query<Target>,
+                      Json(req): Json<serde_json::Value>| async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer peer-token");
+                    assert_eq!(target.expected.as_deref(), Some(environment));
+                    assert_eq!(
+                        req,
+                        json!({"type":"input","event":{"kind":"key","key":"VolumeDown"}})
+                    );
+                    "received"
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let cfg: Config = toml::from_str(&format!(
+            r#"
+            bind = "127.0.0.1:0"
+            token = "local-token"
+            name = "controller"
+            kind = "desktop"
+            environment = "Local"
+            [[devices]]
+            id = "peer"
+            name = "Peer"
+            kind = "desktop"
+            urls = ["http://{}"]
+            token = "peer-token"
+        "#,
+            listener.local_addr()?
+        ))?;
+        let server = tokio::spawn(async move { axum::serve(listener, peer).await });
+        let client = client()?;
+        let state = discover(&client, &cfg.devices[0])
+            .await
+            .expect("peer online");
+        assert_eq!(json!(state.1.input), backend);
+        let app = Arc::new(Controller {
+            cfg,
+            input: None,
+            metrics: watch::channel(None).1,
+            peers: vec![watch::channel(Some(state)).1],
+            slots: Semaphore::new(1),
+            client,
+        });
+        let result = dispatch(
+            State(app),
+            Path("peer".into()),
+            Query(Target {
+                expected: Some(environment.into()),
+            }),
+            Json(Request::Input {
+                event: agent::Input::Key {
+                    key: agent::Key::VolumeDown,
+                },
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, "received");
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn authenticated_api_enforces_action_and_environment() -> Result<()> {
-        let cfg: Config = toml::from_str(
+        let mut cfg: Config = toml::from_str(
             r#"
             bind = "127.0.0.1:0"
             token = "test-only-private-token-for-api-test"
@@ -324,13 +396,17 @@ mod tests {
             args = ["fixed output"]
         "#,
         )?;
+        if cfg!(windows) {
+            cfg.actions[0].program = std::env::var("ComSpec")?;
+            cfg.actions[0].args = ["/D", "/C", "echo fixed output"].map(String::from).into();
+        }
         let token = cfg.token.clone();
         let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
         let url = format!("http://{}/api/devices", listener.local_addr()?);
         let client = client()?;
         let controller = Arc::new(Controller {
             cfg,
-            native: None,
+            input: None,
             metrics: watch::channel(None).1,
             peers: vec![],
             slots: Semaphore::new(1),
@@ -351,7 +427,7 @@ mod tests {
             .text()
             .await?;
         assert!(list.contains("hello"));
-        for private in [&token, "printf", "fixed output"] {
+        for private in [&token, "printf", "cmd.exe", "fixed output"] {
             assert!(!list.contains(private));
         }
         let action = json!({"type":"run","id":"hello"});
@@ -367,12 +443,18 @@ mod tests {
             .send()
             .await?;
         assert_eq!(args.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let disabled = post("Linux")
+            .json(&json!({"type":"input","event":{"kind":"move","x":1,"y":0}}))
+            .send()
+            .await?;
+        assert_eq!(disabled.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(disabled.text().await?, "remote input is disabled");
         let res = post("Linux")
             .json(&action)
             .send()
             .await?
             .error_for_status()?;
-        assert_eq!(res.text().await?, "fixed output");
+        assert_eq!(res.text().await?.trim_end(), "fixed output");
         server.abort();
         Ok(())
     }

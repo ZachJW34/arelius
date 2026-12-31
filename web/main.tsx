@@ -709,9 +709,9 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
             />
           ) : (
             <p>
-              Remote input is disabled. On Linux with access to <code>/dev/uinput</code>, set{' '}
-              <code>input = &quot;uinput&quot;</code> in this agent’s configuration and restart it.
-              The xdotool and ydotool backends are also supported.
+              Remote input is disabled. Set <code>input = &quot;sendinput&quot;</code> on Windows or{' '}
+              <code>input = &quot;uinput&quot;</code> on Linux with access to <code>/dev/uinput</code>.
+              Restart the agent in your desktop session. Linux also supports xdotool and ydotool.
             </p>
           )}
         </Dialog>
