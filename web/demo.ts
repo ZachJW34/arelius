@@ -11,7 +11,7 @@ function makeHost(environment: string, server = false): NonNullable<Device['host
   return {
     environment,
     agent_id: `demo-${environment}`,
-    version: '0.3.0',
+    version: '0.4.0',
     api_version: 2,
     platform: environment.startsWith('Windows') ? 'windows' : 'linux',
     name: server ? 'Media Server' : 'Demo computer',

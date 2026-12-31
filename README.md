@@ -19,6 +19,10 @@ Open [127.0.0.1:7810](http://127.0.0.1:7810). Try the **Demo mode** controls wit
 
 `init` generates a config with two read-only actions and a random token. Linux uses mode `0600`. On Windows the file inherits its folder's permissions, so use a private folder under your user profile. Remote input, power operations and boot targets start disabled. `--config PATH` or `ARELIUS_CONFIG` selects another config. `serve --web PATH` selects a built UI directory (default `dist`). An agent without a UI directory still serves its API.
 
+### Upgrading to v0.4
+
+Rebuild the binary and web assets together, restart the agent and refresh the browser. v0.4 keeps API version 2, the v0.2/v0.3 configuration and the existing registry. Upgrade the controller for device actions, installation replacement and detailed probe results. Upgrade each peer to see its process start time and whether it's running as a service.
+
 ### Upgrading to v0.3
 
 Rebuild the binary and web assets. v0.3 keeps API version 2, the v0.2 configuration and the existing registry. `serve` still works in the foreground. Startup registration is optional. Upgrade the controller too if you want the dashboard to explain when a peer's desktop is unavailable.
@@ -151,11 +155,20 @@ Selecting it requests a one-time `systemctl --boot-loader-entry=auto-windows reb
 2. Connect to the dashboard of the node that will manage it. Select **Add device**, enter the other machine's HTTPS origin (for example `https://legion.example.ts.net:7810`) and its token, then **Test connection**. Verify the reported identity and capabilities before registering. Only enter credentials for a trusted address.
 3. Choose a name and type, then **Register device**. This creates a physical device UUID on this controller. Each agent installation has its own stable UUID. Changing a name or endpoint preserves those IDs.
 4. For dual boot, start the other installation, then choose the original device → **Device details** → **Add boot environment**. Register the second agent with its own token. Boot switching still requires an explicitly configured boot entry on the running agent.
-5. Use **Device details** to rename, change type, edit a connection, check health or remove an installation. Editing the address requires re-entering the token and verifying the same installation UUID. Removing a registration only deletes the controller's saved data. It does not revoke a token on the remote agent.
+5. Open **Devices** on a phone, then tap **⋮** beside any registered device, even while it's offline. Choose **Rename**, **Edit connection**, **Replace installation**, **Diagnostics** or **Remove device**. **Device details** also lets you change type, configure wake and manage individual boot environments. The local controller and demo devices are read-only here.
+
+Use **Edit connection** for a new address or token. Enter the token again and verify the same installation UUID. After reinstalling with a new registry, use **Replace installation** instead. Select the environment, test the new credentials, compare the old and new UUIDs and confirm. The controller verifies the new ID again before updating that connection. The device ID, name, type, wake settings and other environments stay intact. Removing or replacing a registration only changes this controller's saved data. It does not revoke credentials on the previous agent.
 
 Peer connections require HTTPS to a private LAN, Tailscale or loopback address. For local testing, HTTP is allowed on literal loopback IPs such as `http://127.0.0.1:7811`. Each installation has one origin. The controller declines redirects and never sends saved credentials to the browser.
 
-Healthy installations are checked every two seconds. Failed probes back off to 30 seconds; **Check now** retries immediately. The dashboard shows per-environment latency, last seen and connection diagnostics. Last seen is checkpointed every 30 seconds and on connectivity changes. After restarting, the controller waits for live responses before enabling commands.
+### Troubleshoot a connection
+
+Open **Diagnostics** to see each environment's last check, latency, last contact, consecutive failures and HTTP errors. Healthy installations are checked every two seconds. Failed probes back off to 30 seconds; **Check now** retries immediately. Last seen is checkpointed every 30 seconds and on connectivity changes. The controller keeps the last reported process information in memory. After restarting, it waits for live responses before enabling commands.
+
+- **HTTP 401 or 403:** Check the agent token and proxy access rules. Use **Edit connection** for a rotated token.
+- **HTTP 502 or 504:** Check the proxy's destination against `bind` in `arelius.toml`. For example, a proxy targeting `127.0.0.1:7810` cannot reach an agent listening on `7811`. Verify the listener on the target. An unauthenticated GET to `/api/agent` should return 401.
+- **Connection refused:** Check the port and that the agent is running. Expand **Service checks and restart** for local commands. Compare the start time after restarting. Remote input may be unavailable even when the agent is healthy.
+- **Timeout:** Check power, network access and the firewall. A timeout alone cannot distinguish sleep from a disconnected machine or blocked traffic.
 
 | State | Meaning |
 |---|---|
@@ -214,9 +227,33 @@ Rebuild with `pnpm build`. Vite discovers the CSS files automatically. See [the 
 
 `pnpm dev` starts Vite with an API proxy to `127.0.0.1:7810`. Keep the development server private. `cargo test`, `cargo clippy --all-targets -- -D warnings`, and `pnpm build` check the agent and UI.
 
+### Windows interactive development
+
+The optional [Windows development script](scripts/windows-dev.ps1) runs a separate foreground agent through an on-demand, limited `Arelius Dev` scheduled task. This lets a non-interactive shell start it in the signed-in user's desktop. The task uses `%LOCALAPPDATA%\Arelius-Rex-Dev\arelius.toml` with a unique token and `bind = "127.0.0.1:7811"`. Initialize this config separately with `--config PATH init` and edit the bind before starting. Enable `sendinput` only on a trusted desktop.
+
+From a regular PowerShell window in the checkout, with the Rust toolchain, Node and pnpm available:
+
+```powershell
+$tools = "$env:LOCALAPPDATA\Arelius-Setup"
+New-Item -ItemType Directory -Force $tools | Out-Null
+Copy-Item .\scripts\windows-*.ps1 $tools
+$dev = "$tools\windows-dev.ps1"
+& $dev setup -Checkout $PWD.Path
+& $dev build -Checkout $PWD.Path
+& $dev start -Checkout $PWD.Path
+```
+
+Use the same `-Checkout` argument for `status`, `logs`, `test`, `stop`, `restart` and subsequent builds. `build` restarts a running dev agent after compilation. `update` first fast-forwards a clean checkout. The task requires an interactive login and stops at sign-out. To remove it, run `stop`, then `Unregister-ScheduledTask -TaskName 'Arelius Dev'`.
+
+For an existing foreground installation on 7810, [windows-install.ps1](scripts/windows-install.ps1) offers a one-time migration to the [Windows service](#windows). `deploy` stages release assets under `target\release`. Review the checkout and staged build before running the installer as administrator under the desktop account, using `-Checkout` as above. `-Check` runs preflight only. The initial migration stops the matching foreground listener, copies all three data files to `%LOCALAPPDATA%\Arelius`, preserves the originals as a private backup and grants the account start/stop access to the Arelius service. Use `service-status`, `service-restart` or `helper-start` from the development script. Future binary updates require explicit local administrator approval with `windows-install.ps1 -Upgrade`. Never run the backup registry as a second live installation.
+
+### Implementation notes
+
 The shared agent handles authorization of configured operations and input validation. [Platform modules](src/platform) supply local input devices, config defaults, disk selection and power commands. Only the target OS's implementation and dependencies are compiled. Both builds understand all backend names in peer responses. Tests exercise generated input events without sending them to the desktop.
 
 The web controller polls authenticated Axum endpoints. `GET /api/devices` returns the fleet; `POST /api/devices/{id}` dispatches a typed request. `GET` and `POST /api/agent` operate only on the receiving machine, so peer requests never recurse. `POST /api/registry/test` checks credentials and `POST /api/registry` registers a verified installation. `PUT` and `DELETE` on `/api/registry/{id}` manage a device, and `/api/registry/{id}/environments/{agent}` manages an individual connection. `POST /api/registry/{id}/check` triggers a health check. See [the routes](src/server.rs) and [command types](src/agent.rs).
+
+`POST /api/registry/{id}/environments/{agent}/replace` takes `{ "connection": { "url": "...", "token": "..." }, "agent_id": "..." }`. The path identifies the old installation and the body pins the new UUID returned by the connection test. The normal connection `PUT` always requires the original UUID.
 
 ## License
 

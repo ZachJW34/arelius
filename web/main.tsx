@@ -11,6 +11,7 @@ import {
   Clock3,
   CodeXml,
   Cpu,
+  EllipsisVertical,
   HardDrive,
   History,
   Laptop,
@@ -32,6 +33,7 @@ import {
   Settings,
   Settings2,
   SquareTerminal,
+  Stethoscope,
   X,
   Zap,
 } from 'lucide-react'
@@ -63,7 +65,13 @@ const icons = { laptop: Laptop, desktop: Monitor, server: Server }
 const powers = { restart: RotateCw, shutdown: PowerIcon, suspend: Moon }
 type Operation = { label: string; command: Command; icon: string }
 type Modal =
-  'connection' | 'remote' | 'add' | 'details' | 'settings' | { operation: Operation } | { entry: Entry }
+  | 'connection'
+  | 'remote'
+  | 'add'
+  | 'settings'
+  | { manage: string; page: 'actions' | 'details' | 'diagnostics' }
+  | { operation: Operation }
+  | { entry: Entry }
 
 function uptime(time: number) {
   return `${time >= 86400 ? `${Math.floor(time / 86400)}d ` : ''}${Math.floor(time / 3600) % 24}h ${Math.floor(time / 60) % 60}m`
@@ -140,6 +148,7 @@ function Dialog({ title, close, children }: { title: string; close: () => void; 
   }, [])
   return (
     <dialog
+      aria-label={title}
       ref={ref}
       onCancel={(e) => {
         e.preventDefault()
@@ -232,6 +241,8 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
   const current = useRef(devices)
   const revision = useRef(0)
   const device = devices.find((d) => d.id === selected) || devices[0]
+  const managementModal = modal && typeof modal === 'object' && 'manage' in modal ? modal : null
+  const managed = devices.find((d) => d.id === managementModal?.manage)
   const host = device?.host
   const caps = host?.capabilities
   const close = () => {
@@ -295,8 +306,8 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
     )
   }, [device?.id, host?.agent_id, host?.environment, error])
   useEffect(() => {
-    setModal((old) => (old === 'details' ? null : old))
-  }, [device?.id])
+    if (managementModal && !managed) setModal(null)
+  }, [managementModal, managed])
   useEffect(() => {
     const click = (e: PointerEvent) => {
       if (!(e.target as Element).closest('.drop')) setMenu('')
@@ -489,28 +500,38 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
         {devices.map((d) => {
           const Icon = icons[d.kind]
           return (
-            <button
-              className={`device ${d === device ? 'selected' : ''}`}
-              key={d.id}
-              onClick={() => {
-                select(d.id)
-                changeView('Overview')
-              }}
-            >
-              <Icon size={23} />
-              <span>
-                <b>{d.name}</b>
-                <small>
-                  {d.health && d.health.status !== 'online'
-                    ? statusLabel(d.health.status)
-                    : d.host?.environment || d.lastEnvironment || 'Offline'}
-                </small>
-              </span>
-              <i
-                title={d.health ? statusLabel(d.health.status) : d.host ? 'Online' : 'Offline'}
-                className={`dot end ${d.health && ['conflict', 'unauthorized', 'incompatible', 'degraded'].includes(d.health.status) ? 'demo' : d.host ? 'online' : ''}`}
-              />
-            </button>
+            <div key={d.id} className={`device ${d === device ? 'selected' : ''}`}>
+              <button
+                className="plain device-select"
+                aria-current={d === device}
+                onClick={() => {
+                  select(d.id)
+                  changeView('Overview')
+                }}
+              >
+                <Icon size={23} />
+                <span>
+                  <b>{d.name}</b>
+                  <small>
+                    {d.health && d.health.status !== 'online'
+                      ? statusLabel(d.health.status)
+                      : d.host?.environment || d.lastEnvironment || 'Offline'}
+                  </small>
+                </span>
+                <i
+                  title={d.health ? statusLabel(d.health.status) : d.host ? 'Online' : 'Offline'}
+                  className={`dot end ${d.health && ['conflict', 'unauthorized', 'incompatible', 'degraded'].includes(d.health.status) ? 'demo' : d.host ? 'online' : ''}`}
+                />
+              </button>
+              <button
+                className="icon device-menu"
+                aria-label={`Manage ${d.name}`}
+                aria-haspopup="dialog"
+                onClick={() => open({ manage: d.id, page: 'actions' })}
+              >
+                <EllipsisVertical size={19} />
+              </button>
+            </div>
           )
         })}
         <button className="add" onClick={() => open('add')}>
@@ -659,9 +680,18 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
                     </button>
                   ) : null}
                   {!demo && (
-                    <button className="details-btn" onClick={() => open('details')}>
+                    <button
+                      className="details-btn"
+                      onClick={() => open({ manage: device.id, page: 'details' })}
+                    >
                       <Settings2 size={16} />
                       Device details
+                    </button>
+                  )}
+                  {!demo && (!host || caps?.input_unavailable || device.health?.status === 'degraded') && (
+                    <button onClick={() => open({ manage: device.id, page: 'diagnostics' })}>
+                      <Stethoscope size={16} />
+                      Diagnostics
                     </button>
                   )}
                 </div>
@@ -694,15 +724,15 @@ function Dashboard({ token, onConnect }: { token: string; onConnect: (token: str
           )}
         </Dialog>
       )}
-      {modal === 'details' && device && (
-        <Dialog title={device.name} close={close}>
-          <Details {...management} device={device} />
+      {managementModal && managed && (
+        <Dialog title={managed.name} close={close}>
+          <Details {...management} device={managed} initialPage={managementModal.page} />
         </Dialog>
       )}
       {modal === 'settings' && (
         <Dialog title="Settings" close={close}>
           <p>
-            Arelius v{devices[0]?.host?.version || '0.3.0'} · {demo ? 'Simulated devices' : location.host}
+            Arelius v{devices[0]?.host?.version || '0.4.0'} · {demo ? 'Simulated devices' : location.host}
           </p>
           <button className="wide" onClick={connection}>
             <Radio size={16} />

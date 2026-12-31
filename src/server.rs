@@ -39,6 +39,7 @@ type ApiResult<T = String> = Result<T, (StatusCode, String)>;
 
 struct Controller {
     cfg: Config,
+    runtime: peer::Runtime,
     input: Option<InputDevice>,
     metrics: watch::Receiver<Option<Metrics>>,
     registry: Registry,
@@ -56,6 +57,7 @@ impl Controller {
             self.metrics.borrow().clone(),
         );
         host.capabilities.input_unavailable = self.input.as_ref().and_then(InputDevice::problem);
+        host.runtime = Some(self.runtime);
         host
     }
 
@@ -163,10 +165,13 @@ async fn verify(
 ) -> ApiResult<Sample> {
     let _slot = app.tests.try_acquire().map_err(busy)?;
     connection.validate(&app.cfg.token).map_err(invalid)?;
-    let sample = connection
-        .probe(&app.client, expected)
-        .await
-        .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e.1.into()))?;
+    let sample = connection.probe(&app.client, expected).await.map_err(|e| {
+        let detail = match e.http_status() {
+            Some(code) => format!("HTTP {code} · {}", e.detail()),
+            None => e.detail().into(),
+        };
+        (StatusCode::UNPROCESSABLE_ENTITY, detail)
+    })?;
     if sample.host.agent_id == app.registry.agent_id {
         return Err((
             StatusCode::CONFLICT,
@@ -207,7 +212,7 @@ async fn register(
     };
     let device = app
         .registry
-        .call(move |s| s.register(data.device_id, settings, conn, sample, false))
+        .call(move |s| s.register(data.device_id, settings, conn, sample, None))
         .await
         .map_err(invalid)?;
     app.monitor(probe);
@@ -217,7 +222,38 @@ async fn register(
 async fn reconnect(
     State(app): State<App>,
     Path((id, agent)): Path<(String, Uuid)>,
-    Json(mut connection): Json<Connection>,
+    Json(connection): Json<Connection>,
+) -> ApiResult<Json<Device>> {
+    update_connection(app, id, agent, agent, connection).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Replacement {
+    agent_id: Uuid,
+    connection: Connection,
+}
+
+async fn replace(
+    State(app): State<App>,
+    Path((id, old)): Path<(String, Uuid)>,
+    Json(data): Json<Replacement>,
+) -> ApiResult<Json<Device>> {
+    if data.agent_id == old {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Same installation. Use Edit connection.".into(),
+        ));
+    }
+    update_connection(app, id, old, data.agent_id, data.connection).await
+}
+
+async fn update_connection(
+    app: App,
+    id: String,
+    old: Uuid,
+    agent: Uuid,
+    mut connection: Connection,
 ) -> ApiResult<Json<Device>> {
     let sample = verify(&app, &mut connection, Some(agent)).await?;
     let conn = Arc::new(connection);
@@ -229,7 +265,7 @@ async fn reconnect(
     };
     let device = app
         .registry
-        .call(move |s| s.register(Some(id), settings, conn, sample, true))
+        .call(move |s| s.register(Some(id), settings, conn, sample, Some(old)))
         .await
         .map_err(invalid)?;
     app.monitor(probe);
@@ -406,6 +442,10 @@ pub async fn serve(
 ) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
     let app = Arc::new(Controller {
+        runtime: peer::Runtime {
+            service: service_user.is_some(),
+            started_at: crate::registry::now(),
+        },
         registry: Registry::open(path)?,
         input: cfg
             .input
@@ -450,6 +490,10 @@ fn router(app: App, web: PathBuf) -> Router {
         .route("/api/registry", post(register))
         .route("/api/registry/{id}", put(edit).delete(remove))
         .route("/api/registry/{id}/check", post(check))
+        .route(
+            "/api/registry/{id}/environments/{agent}/replace",
+            post(replace),
+        )
         .route(
             "/api/registry/{id}/environments/{agent}",
             put(reconnect).delete(detach),

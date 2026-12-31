@@ -2,7 +2,7 @@
 //! returned to clients; connection credentials never enter either view.
 use crate::{
     config::{Kind, mac_bytes},
-    peer::{Connection, Failure, Host, Sample, Status},
+    peer::{Connection, Failure, Host, Runtime, Sample, Status},
 };
 use anyhow::{Context, Result, bail, ensure};
 use chacha20poly1305::{
@@ -66,6 +66,11 @@ pub struct Environment {
     pub environment: String,
     pub status: Status,
     pub detail: Option<&'static str>,
+    pub http_status: Option<u16>,
+    pub checked_at: Option<i64>,
+    pub failures: u32,
+    pub last_runtime: Option<Runtime>,
+    pub platform: Option<String>,
     pub last_seen: Option<i64>,
     pub latency_ms: Option<u64>,
 }
@@ -111,7 +116,6 @@ struct Link {
     info: Environment,
     host: Option<Host>,
     checked: Option<Instant>,
-    failures: u32,
     saved_at: i64,
 }
 
@@ -129,6 +133,11 @@ impl Link {
             last_seen,
             status: Status::Unknown,
             detail: None,
+            http_status: None,
+            checked_at: None,
+            failures: 0,
+            last_runtime: None,
+            platform: None,
             latency_ms: None,
         };
         Self {
@@ -136,7 +145,6 @@ impl Link {
             info,
             host: None,
             checked: None,
-            failures: 0,
             saved_at: last_seen.unwrap_or(0),
         }
     }
@@ -157,9 +165,13 @@ impl Link {
 
     fn update(&mut self, result: Result<Sample, Failure>, started: Instant) {
         self.checked = Some(started);
+        self.info.checked_at = Some(now());
         match result {
             Ok(sample) => {
-                self.failures = 0;
+                self.info.failures = 0;
+                self.info.http_status = None;
+                self.info.last_runtime = sample.host.runtime;
+                self.info.platform = Some(sample.host.platform.clone());
                 self.info.environment = sample.host.environment.clone();
                 self.info.latency_ms = Some(sample.latency_ms);
                 self.info.last_seen = Some(now());
@@ -171,16 +183,20 @@ impl Link {
                 self.info.detail = (sample.latency_ms >= 1000).then_some("Slow agent response.");
                 self.host = Some(sample.host);
             }
-            Err(Failure(status, detail)) => {
-                self.failures = self.failures.saturating_add(1);
-                self.info.status =
-                    if status == Status::Offline && self.failures == 1 && self.host.is_some() {
-                        Status::Degraded
-                    } else {
-                        status
-                    };
+            Err(failure) => {
+                self.info.failures = self.info.failures.saturating_add(1);
+                let status = failure.status();
+                self.info.status = if status == Status::Offline
+                    && self.info.failures == 1
+                    && self.host.is_some()
+                {
+                    Status::Degraded
+                } else {
+                    status
+                };
                 self.info.latency_ms = None;
-                self.info.detail = Some(detail);
+                self.info.detail = Some(failure.detail());
+                self.info.http_status = failure.http_status();
                 self.host = None;
             }
         }
@@ -425,32 +441,35 @@ impl Store {
         settings: Settings,
         connection: Arc<Connection>,
         sample: Sample,
-        replace: bool,
+        replace: Option<Uuid>,
     ) -> Result<Device> {
         let agent = sample.host.agent_id;
         let index = target.as_deref().map(|id| self.index(id)).transpose()?;
-        let existing = self.peers.iter().enumerate().find_map(|(i, p)| {
-            p.links
-                .iter()
-                .position(|l| l.info.agent_id == agent)
-                .map(|j| (i, j))
-        });
-        if replace {
+        let existing = replace
+            .map(|old| {
+                index
+                    .and_then(|i| {
+                        self.peers[i]
+                            .links
+                            .iter()
+                            .position(|l| l.info.agent_id == old)
+                    })
+                    .context("The selected installation is no longer registered.")
+            })
+            .transpose()?;
+        for link in self.peers.iter().flat_map(|p| &p.links) {
+            if Some(link.info.agent_id) == replace {
+                continue;
+            }
             ensure!(
-                existing.is_some_and(|(i, _)| Some(i) == index),
-                "The selected installation is no longer registered."
+                link.info.agent_id != agent,
+                "This agent is already registered."
             );
-        } else {
-            ensure!(existing.is_none(), "This agent is already registered.");
+            ensure!(
+                link.connection.token != connection.token,
+                "Use a different token for each installation."
+            );
         }
-        ensure!(
-            !self
-                .peers
-                .iter()
-                .flat_map(|p| &p.links)
-                .any(|l| l.info.agent_id != agent && l.connection.token == connection.token),
-            "Use a different token for each installation."
-        );
         let id = target.unwrap_or_else(|| Uuid::new_v4().to_string());
         let nonce = rand::random::<[u8; 24]>();
         let mut credential = nonce.to_vec();
@@ -480,20 +499,32 @@ impl Store {
                 params![id, serde_json::to_string(&settings)?],
             )?;
         }
-        tx.execute(
-            "INSERT INTO environments(agent_id,device_id,url,credential,environment,last_seen)
-             VALUES (?,?,?,?,?,?)
-             ON CONFLICT(agent_id) DO UPDATE SET url=excluded.url, credential=excluded.credential,
-                 environment=excluded.environment, last_seen=excluded.last_seen",
-            params![
-                agent.to_string(),
-                id,
-                link.info.url,
-                credential,
-                link.info.environment,
-                link.info.last_seen
-            ],
-        )?;
+        let values = params![
+            agent.to_string(),
+            id,
+            link.info.url,
+            credential,
+            link.info.environment,
+            link.info.last_seen,
+            replace.map(|old| old.to_string())
+        ];
+        if replace.is_some() {
+            let changed = tx.execute(
+                "UPDATE environments SET agent_id=?1,url=?3,credential=?4,environment=?5,last_seen=?6
+                 WHERE device_id=?2 AND agent_id=?7",
+                values,
+            )?;
+            ensure!(
+                changed == 1,
+                "The selected installation is no longer registered."
+            );
+        } else {
+            tx.execute(
+                "INSERT INTO environments(agent_id,device_id,url,credential,environment,last_seen)
+                 VALUES (?,?,?,?,?,?)",
+                &values[..6],
+            )?;
+        }
         tx.commit()?;
         let i = index.unwrap_or_else(|| {
             self.peers.push(Peer {
@@ -503,7 +534,7 @@ impl Store {
             });
             self.peers.len() - 1
         });
-        if let Some((_, j)) = existing {
+        if let Some(j) = existing {
             self.peers[i].links[j] = link
         } else {
             self.peers[i].links.push(link)
@@ -635,7 +666,7 @@ impl Store {
             }
         }
         Ok(Some(Duration::from_secs(
-            (2u64 << l.failures.saturating_sub(1).min(4)).min(30),
+            (2u64 << l.info.failures.saturating_sub(1).min(4)).min(30),
         )))
     }
 }

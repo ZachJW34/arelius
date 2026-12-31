@@ -23,6 +23,10 @@ fn node(dir: &std::path::Path, name: &str) -> Result<App> {
         action.args = vec!["fixed output".into()];
     }
     Ok(Arc::new(Controller {
+        runtime: peer::Runtime {
+            service: false,
+            started_at: crate::registry::now(),
+        },
         cfg,
         input: None,
         metrics: watch::channel(None).1,
@@ -110,6 +114,7 @@ async fn agent_stays_online_without_a_desktop() -> Result<()> {
     std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700))?;
     let mut app = node(tmp.path(), "service")?;
     let service = Arc::get_mut(&mut app).unwrap();
+    service.runtime.service = true;
     service.cfg.input = Some(Backend::Uinput);
     let listener = crate::platform::Listener::at(&tmp.path().join("test.sock"))?;
     service.input = Some(InputDevice::listen(Backend::Uinput, listener));
@@ -125,6 +130,7 @@ async fn agent_stays_online_without_a_desktop() -> Result<()> {
         .json::<Host>()
         .await?;
     assert!(matches!(host.capabilities.input, Some(Backend::Uinput)));
+    assert!(host.runtime.unwrap().service);
     let reason = host.capabilities.input_unavailable.unwrap();
     assert!(reason.contains("disconnected"));
     let post = || app.client.post(&url).bearer_auth(&app.cfg.token);
@@ -258,7 +264,7 @@ async fn registry_persists_identity_and_encrypted_credentials_without_restoring_
     let device = ctl
         .registry
         .call(move |s| {
-            let d = s.register(None, settings("Laptop"), link, report, false)?;
+            let d = s.register(None, settings("Laptop"), link, report, None)?;
             s.edit(&d.id, settings("Renamed"), &host)
         })
         .await?;
@@ -301,14 +307,14 @@ async fn conflicts_fail_closed_and_stale_checks_cannot_restore_a_removed_or_repl
     let b = node(tmp.path(), "b")?;
     ctl.registry
         .call(move |s| {
-            let first = s.register(None, settings("Legion"), conn(&a), sample(&a), false)?;
+            let first = s.register(None, settings("Legion"), conn(&a), sample(&a), None)?;
             let id = first.id;
             let both = s.register(
                 Some(id.clone()),
                 settings("Unused"),
                 conn(&b),
                 sample(&b),
-                false,
+                None,
             )?;
             assert_eq!(both.status, Status::Conflict);
             assert!(both.host.is_none() && s.route(&id).is_err());
@@ -316,7 +322,7 @@ async fn conflicts_fail_closed_and_stale_checks_cannot_restore_a_removed_or_repl
             s.observe(
                 old.clone(),
                 Instant::now(),
-                Err(Failure::offline("No response")),
+                Err(Failure::Offline("No response")),
             )?;
             assert_eq!(s.route(&id)?.1.agent_id, a.registry.agent_id);
             s.register(
@@ -324,19 +330,15 @@ async fn conflicts_fail_closed_and_stale_checks_cannot_restore_a_removed_or_repl
                 settings("Unused"),
                 conn(&b),
                 sample(&b),
-                true,
+                Some(b.registry.agent_id),
             )?;
             assert!(
-                s.observe(old, Instant::now(), Err(Failure::offline("stale")))?
+                s.observe(old, Instant::now(), Err(Failure::Offline("stale")))?
                     .is_none()
             );
             assert!(s.route(&id).is_err());
             let replaced = s.probes(None)?.pop().unwrap();
-            s.observe(
-                replaced.clone(),
-                Instant::now(),
-                Err(Failure(Status::Conflict, "Identity mismatch")),
-            )?;
+            s.observe(replaced.clone(), Instant::now(), Err(Failure::Identity))?;
             assert!(s.route(&id).is_err());
             s.remove(&id, Some(b.registry.agent_id))?;
             assert!(
@@ -370,7 +372,7 @@ async fn relay_requires_explicit_broadcast_and_offline_target() -> Result<()> {
     assert!(disabled.is_err());
     ctl.registry
         .call(move |s| {
-            let d = s.register(None, settings("PC"), conn(&peer), sample(&peer), false)?;
+            let d = s.register(None, settings("PC"), conn(&peer), sample(&peer), None)?;
             let mut config = d.settings;
             config.wake = Some(Wake {
                 mac,
@@ -386,7 +388,7 @@ async fn relay_requires_explicit_broadcast_and_offline_target() -> Result<()> {
                 s.observe(
                     probe.clone(),
                     Instant::now(),
-                    Err(Failure::offline("no response")),
+                    Err(Failure::Offline("no response")),
                 )?;
                 assert!(s.route(&d.id).is_err());
             }
@@ -436,18 +438,166 @@ async fn diagnostics_distinguish_bad_tokens_old_protocol_and_identity_changes() 
         token: "bad".repeat(20),
     };
     let probe = connection.probe(&agent.client, None).await;
-    assert!(matches!(probe, Err(Failure(Status::Unauthorized, _))));
+    assert!(matches!(probe, Err(Failure::Http(401))));
     connection.token = agent.cfg.token.clone();
     let probe = connection.probe(&agent.client, Some(Uuid::new_v4())).await;
-    assert!(matches!(probe, Err(Failure(Status::Conflict, _))));
+    assert!(matches!(probe, Err(Failure::Identity)));
     connection.url = serve_test(Router::new().route(
         "/api/agent",
         get(|| async { Json(json!({"environment":"legacy"})) }),
     ))
     .await?;
     let probe = connection.probe(&agent.client, None).await;
-    assert!(matches!(probe, Err(Failure(Status::Incompatible, _))));
+    assert!(matches!(probe, Err(Failure::Incompatible(_))));
     Ok(())
+}
+
+#[tokio::test]
+async fn gateway_failure_keeps_last_runtime_but_disables_commands_until_recovery() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let ctl = node(tmp.path(), "controller")?;
+    let peer = node(tmp.path(), "peer")?;
+    let url = serve_test(Router::new().route(
+        "/api/agent",
+        get(|| async { (StatusCode::BAD_GATEWAY, "private proxy output") }),
+    ))
+    .await?;
+    let connection = Arc::new(Connection {
+        url,
+        token: peer.cfg.token.clone(),
+    });
+    let report = sample(&peer);
+    let device = ctl
+        .registry
+        .call(move |s| s.register(None, settings("PC"), connection, report, None))
+        .await?;
+    let probe = ctl
+        .registry
+        .call(|s| Ok(s.probes(None)?.pop().unwrap()))
+        .await?;
+    for expected in [Status::Degraded, Status::Offline] {
+        ctl.probe(probe.clone()).await?;
+        ctl.registry
+            .call(move |s| {
+                let d = s.devices().pop().unwrap();
+                assert_eq!(d.status, expected);
+                assert!(s.route(&d.id).is_err());
+                let e = &d.environments[0];
+                assert_eq!(e.http_status, Some(502));
+                assert!(e.last_runtime.is_some() && e.checked_at.is_some());
+                assert!(!serde_json::to_string(&d)?.contains("private proxy output"));
+                Ok(())
+            })
+            .await?;
+    }
+    ctl.registry
+        .call(move |s| {
+            s.observe(probe, Instant::now(), Ok(sample(&peer)))?;
+            let d = s.devices().pop().unwrap();
+            assert_eq!(d.environments[0].failures, 0);
+            assert_eq!(d.environments[0].http_status, None);
+            assert!(s.route(&device.id).is_ok());
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn replacement_verifies_both_ids_and_preserves_siblings_and_settings() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let ctl = node(tmp.path(), "controller")?;
+    let old = node(tmp.path(), "old")?;
+    let other = node(tmp.path(), "other")?;
+    let new = node(tmp.path(), "new")?;
+    let old_id = old.registry.agent_id;
+    let other_id = other.registry.agent_id;
+    let new_id = new.registry.agent_id;
+    let mut local = ctl.host();
+    let wake = Wake {
+        mac: "00:11:22:33:44:55".into(),
+        relay: "local".into(),
+        broadcast: "192.168.1.255".parse()?,
+    };
+    local.capabilities.wake_broadcasts.push(wake.broadcast);
+    let saved = wake.clone();
+    let sibling = sample(&other);
+    let sibling_conn = conn(&other);
+    let (id, stale) = ctl
+        .registry
+        .call(move |s| {
+            let mut d = s.register(None, settings("PC"), conn(&old), sample(&old), None)?;
+            let stale = s.probes(None)?.pop().unwrap();
+            d.settings.wake = Some(saved);
+            s.edit(&d.id, d.settings, &local)?;
+            s.register(
+                Some(d.id.clone()),
+                settings("Unused"),
+                sibling_conn,
+                sibling,
+                None,
+            )?;
+            Ok((d.id, stale))
+        })
+        .await?;
+    let endpoint = |agent: &App| router(agent.clone(), "dist".into());
+    let base = serve_test(endpoint(&ctl)).await?;
+    let url = format!("{base}/api/registry/{id}/environments/{old_id}");
+    let connection = json!({"url":serve_test(endpoint(&new)).await?, "token":new.cfg.token});
+    let replace = |agent: Uuid, conn: &Value| {
+        ctl.client
+            .post(format!("{url}/replace"))
+            .bearer_auth(&ctl.cfg.token)
+            .json(&json!({"connection":conn,"agent_id":agent}))
+    };
+    assert_eq!(
+        ctl.client
+            .put(&url)
+            .bearer_auth(&ctl.cfg.token)
+            .json(&connection)
+            .send()
+            .await?
+            .status(),
+        422
+    );
+    assert_eq!(
+        replace(Uuid::new_v4(), &connection).send().await?.status(),
+        422
+    );
+    let duplicate = json!({"url":serve_test(endpoint(&other)).await?, "token":other.cfg.token});
+    assert_eq!(replace(other_id, &duplicate).send().await?.status(), 422);
+    let result = replace(new_id, &connection)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(!result.contains(&new.cfg.token));
+    assert_eq!(replace(new_id, &connection).send().await?.status(), 422);
+    ctl.registry
+        .call(move |s| {
+            assert!(
+                s.observe(stale, Instant::now(), Err(Failure::Identity))?
+                    .is_none()
+            );
+            Ok(())
+        })
+        .await?;
+    let reopened = Registry::open(&tmp.path().join("controller.toml"))?;
+    reopened
+        .call(move |s| {
+            let d = s.devices().pop().unwrap();
+            assert_eq!(d.id, id);
+            assert_eq!(d.settings.name, "PC");
+            assert!(matches!(d.settings.kind, Kind::Laptop));
+            assert!(d.settings.wake == Some(wake));
+            let links = s.probes(None)?;
+            assert_eq!(links.len(), 2);
+            assert_eq!(links[0].0, new_id);
+            assert_eq!(links[0].1.token, new.cfg.token);
+            assert_eq!(links[1].0, other_id);
+            Ok(())
+        })
+        .await
 }
 
 #[test]

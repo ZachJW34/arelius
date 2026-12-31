@@ -23,8 +23,16 @@ pub struct Host {
     pub kind: Kind,
     pub platform: String,
     pub environment: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<Runtime>,
     pub capabilities: Capabilities,
     pub metrics: Option<Metrics>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Runtime {
+    pub service: bool,
+    pub started_at: i64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -56,6 +64,7 @@ impl Host {
             name: cfg.name.clone(),
             kind: cfg.kind,
             environment: cfg.environment.clone(),
+            runtime: None,
             capabilities: Capabilities {
                 input: cfg.input,
                 input_unavailable: None,
@@ -162,39 +171,27 @@ impl Connection {
             .send()
             .await
             .map_err(connection_failure)?;
-        if matches!(response.status().as_u16(), 401 | 403) {
-            return Err(Failure(Status::Unauthorized, "Access token rejected."));
-        }
-        if response.status().is_server_error() {
-            return Err(Failure::offline(
-                "Server error. Verify the agent behind the HTTPS proxy is running.",
-            ));
-        }
         if !response.status().is_success() {
-            return Err(Failure(
-                Status::Incompatible,
-                "The agent endpoint returned an unexpected HTTP status.",
-            ));
+            return Err(Failure::Http(response.status().as_u16()));
         }
         let data = limited(response)
             .await
-            .map_err(|_| Failure::offline("Incomplete or oversized agent response."))?;
-        let host: Host = serde_json::from_slice(&data)
-            .map_err(|_| Failure(Status::Incompatible, "Expected an Arelius v0.2 agent."))?;
+            .map_err(|_| Failure::Offline("Incomplete or oversized agent response."))?;
+        let host: Host = serde_json::from_slice(&data).map_err(|_| {
+            Failure::Incompatible(
+                "Expected an Arelius API v2 response. Check the proxy destination.",
+            )
+        })?;
         if host.api_version != API_VERSION
             || host.agent_id.is_nil()
             || host.environment.trim().is_empty()
         {
-            return Err(Failure(
-                Status::Incompatible,
+            return Err(Failure::Incompatible(
                 "Incompatible agent protocol or invalid identity.",
             ));
         }
         if expected.is_some_and(|id| id != host.agent_id) {
-            return Err(Failure(
-                Status::Conflict,
-                "Agent identity changed. Verify the installation before registering it again.",
-            ));
+            return Err(Failure::Identity);
         }
         Ok(Sample {
             host,
@@ -207,25 +204,29 @@ impl Connection {
 fn connection_failure(error: reqwest::Error) -> Failure {
     use std::error::Error;
     if error.is_timeout() {
-        return Failure::offline("Connection timed out. Check network access and the agent port.");
+        return Failure::Offline(
+            "Timed out. The machine may be asleep or unreachable. Check power, network access and the agent port.",
+        );
     }
     let mut cause = error.source();
     while let Some(err) = cause {
         if let Some(io) = err.downcast_ref::<std::io::Error>()
             && io.kind() == std::io::ErrorKind::ConnectionRefused
         {
-            return Failure::offline("Connection refused. Verify the port and start the agent.");
+            return Failure::Offline("Connection refused. Verify the port and start the agent.");
         }
         let message = err.to_string().to_lowercase();
         if message.contains("certificate") || message.contains("tls") {
-            return Failure::offline("TLS failed. Check the HTTPS hostname and certificate.");
+            return Failure::Offline("TLS failed. Check the HTTPS hostname and certificate.");
         }
         if message.contains("dns") || message.contains("no private network address") {
-            return Failure::offline("No private address found. Check DNS and Tailscale.");
+            return Failure::Offline("No private address found. Check DNS and Tailscale.");
         }
         cause = err.source();
     }
-    Failure::offline("Agent unreachable. Check network access and the agent port.")
+    Failure::Offline(
+        "No connection. The machine may be asleep or offline. Check power and network access.",
+    )
 }
 
 pub async fn limited(mut res: reqwest::Response) -> Result<Vec<u8>> {
@@ -254,9 +255,46 @@ pub enum Status {
     Online,
     Conflict,
 }
-pub struct Failure(pub Status, pub &'static str);
+pub enum Failure {
+    Http(u16),
+    Offline(&'static str),
+    Incompatible(&'static str),
+    Identity,
+}
 impl Failure {
-    pub fn offline(detail: &'static str) -> Self {
-        Self(Status::Offline, detail)
+    pub fn status(&self) -> Status {
+        match self {
+            Self::Http(401 | 403) => Status::Unauthorized,
+            Self::Http(500..=599) | Self::Offline(_) => Status::Offline,
+            Self::Identity => Status::Conflict,
+            _ => Status::Incompatible,
+        }
+    }
+
+    pub fn detail(&self) -> &'static str {
+        match self {
+            Self::Offline(text) | Self::Incompatible(text) => text,
+            Self::Identity => {
+                "Agent identity changed. Verify the address and installation before replacing it."
+            }
+            Self::Http(401) => {
+                "Access token rejected. Edit the connection and enter the current agent token."
+            }
+            Self::Http(403) => "Access denied. Check proxy permissions and the agent token.",
+            Self::Http(502..=504) => {
+                "Gateway reached, but the agent is unavailable. Check that Arelius is running and the proxy forwards to its configured bind address and port."
+            }
+            Self::Http(500..=599) => "Server error. Check the agent and proxy logs.",
+            Self::Http(_) => {
+                "Unexpected response. Check that the address serves the Arelius API directly without redirects."
+            }
+        }
+    }
+
+    pub fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::Http(code) => Some(*code),
+            _ => None,
+        }
     }
 }

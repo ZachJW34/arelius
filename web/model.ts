@@ -22,6 +22,7 @@ export type Capabilities = {
   metrics: boolean
   gpu: boolean
 }
+export type Runtime = { service: boolean; started_at: number }
 export type Host = {
   agent_id: string
   api_version: number
@@ -30,6 +31,7 @@ export type Host = {
   name: string
   kind: Kind
   environment: string
+  runtime?: Runtime
   capabilities: Capabilities
   metrics: Metrics | null
 }
@@ -39,7 +41,16 @@ export type Health = {
   last_seen: number | null
   latency_ms: number | null
 }
-export type Environment = Health & { agent_id: string; environment: string; url: string }
+export type Environment = Health & {
+  agent_id: string
+  environment: string
+  url: string
+  http_status?: number | null
+  checked_at?: number | null
+  failures?: number
+  last_runtime?: Runtime | null
+  platform?: string | null
+}
 export type Wake = { mac: string; relay: string; broadcast: string }
 export type Device = {
   id: string
